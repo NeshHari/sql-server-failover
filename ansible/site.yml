@@ -221,6 +221,28 @@
         name: hacluster
         password: "{{ lookup('ansible.builtin.file', secrets ~ '/hacluster') | password_hash('sha512', 'sqlserverlab') }}"
 
+    # A fenced server restarts in the middle of the takeover it caused. While it joins the cluster, the server that
+    # runs Pacemaker's plan skips its own steps ("Controller cannot attempt actions at this time"). If one of those was
+    # to follow the new primary, its copy stays out of date for good. So a server joins once the takeover is over.
+    - name: Make a folder for changes to corosync's service
+      ansible.builtin.file:
+        path: /etc/systemd/system/corosync.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Let a server that has just started wait before it joins the cluster
+      ansible.builtin.copy:
+        content: |
+          [Service]
+          ExecStartPre=/usr/bin/bash -c 'up=$$(cut -d. -f1 /proc/uptime); (( up >= 90 )) || sleep $$((90 - up))'
+          TimeoutStartSec=300
+        dest: /etc/systemd/system/corosync.service.d/wait.conf
+        owner: root
+        group: root
+        mode: "0644"
+
     # pcsd starts ten workers otherwise, which keeps a small server busy for minutes.
     - name: Limit pcsd to two workers
       ansible.builtin.lineinfile:
@@ -233,6 +255,7 @@
         name: pcsd
         state: started
         enabled: true
+        daemon_reload: true
       # Its first start makes a certificate, which can take longer than systemd waits.
       register: site_pcsd
       retries: 3

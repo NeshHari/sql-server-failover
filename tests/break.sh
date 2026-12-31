@@ -8,7 +8,10 @@ other() { # any server but this one
 is_primary() { [[ $(primary "$2") == "$1" ]]; }
 took_over() { local now; now=$(primary "$2"); [[ -n $now && $now != "$1" ]]; }
 note() { "$VENV/bin/python" -c 'import json, sys, time; print(json.dumps({"from": time.time(), "to": time.time(), "who": "lab", "what": sys.argv[1]}))' "$1" >>"$LOG"; }
-in_sync() { MANAGEMENT_NET=$MANAGEMENT_NET SHARED_IP=$SHARED_IP "$VENV/bin/python" "$ROOT/tests/watch.py" --state "$STATE" --check; }
+in_sync() { # Pacemaker runs all three copies, and they have the same data
+  [[ $(on sql1 sudo crm_resource --resource orders-clone --locate | grep -c 'is running on') == 3 ]] &&
+    MANAGEMENT_NET=$MANAGEMENT_NET SHARED_IP=$SHARED_IP "$VENV/bin/python" "$ROOT/tests/watch.py" --state "$STATE" --check
+}
 boot() { on "$1" cat /proc/sys/kernel/random/boot_id; } # changes with every start
 network_card() { virsh domiflist "$1" | awk '$3 == "sql-data" { print $5 }'; }
 
@@ -21,8 +24,16 @@ put_back() { # put_back OLD_PRIMARY HELPER
   on "$1" sudo nft delete table inet copying 2>/dev/null || true
 }
 
+# Only the server that Pacemaker chose to do the planning writes down what it decided, so this asks all three.
+cluster_log() { # cluster_log SINCE
+  local node
+  for node in $NODES; do
+    on "$node" sudo journalctl --no-pager --output=short-iso --since="$1" --unit=pacemaker --unit=corosync || true
+  done | sort >"$LOG.cluster"
+}
+
 run_break() { # run_break NAME: check, start watching, break, repair, wait until whole again, judge
-  local name=$1 old helper watcher power node
+  local name=$1 old helper watcher power
   wait_until 600 "three copies in sync" in_sync # never start on a lab that has not recovered
   old=$(primary sql1)
   [[ -n $old ]] || die "the cluster has no primary"
@@ -39,17 +50,19 @@ run_break() { # run_break NAME: check, start watching, break, repair, wait until
   say "$name: $old is the primary"
   "break_${name//-/_}" "$old" "$helper"
 
-  (wait_until 900 "three copies in sync again" in_sync) || { cmd_logs; exit 1; }
+  (wait_until 900 "three copies in sync again" in_sync) || {
+    cluster_log -25min
+    grep -E 'pacemaker-(controld|schedulerd)' "$LOG.cluster" | head -n 400
+    cmd_logs
+    exit 1
+  }
   sleep 30 # Microsoft's agent takes the other copies offline for a moment after it picks a primary, and the client can't write then
   kill "$watcher" "$power" || die "a watcher stopped early"
   wait "$watcher" "$power" 2>/dev/null || true
   trap - EXIT
   "$VENV/bin/python" "$ROOT/tests/watch.py" --state "$STATE" --orders >"$LOG.orders"
   on "$helper" sudo crm_mon --one-shot --output-as=xml --include=fencing --fence-history=3 >"$LOG.fencing"
-  # Only the server that Pacemaker chose to do the planning writes down why it fenced another one.
-  for node in $NODES; do
-    on "$node" sudo journalctl --no-pager --output=short-iso --since="-20min" --unit=pacemaker --unit=corosync || true
-  done | sort >"$LOG.cluster"
+  cluster_log -20min
   "$VENV/bin/python" "$ROOT/tests/judge.py" "$name" "$old" "$LOG"
 }
 
