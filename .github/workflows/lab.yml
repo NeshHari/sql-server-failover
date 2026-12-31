@@ -12,6 +12,15 @@ permissions:
 jobs:
   lab:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        tests:
+          - kill freeze unplug kill freeze unplug kill freeze unplug
+          - freeze unplug kill freeze unplug kill freeze unplug kill
+          - unplug kill freeze unplug kill freeze unplug kill freeze
+          - no-fence update bad-update no-fence update
+          - move crash copying kill freeze unplug no-fence unsafe bad-update update
     timeout-minutes: 150
     env:
       LAB_STATE_DIR: /home/runner/lab
@@ -41,26 +50,7 @@ jobs:
       - name: CIS Level 2 score
         run: ./lab scan | tee "$GITHUB_STEP_SUMMARY"
         shell: bash
-      - run: ./lab break move
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break crash
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break copying
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break kill
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break freeze
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break unplug
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break no-fence
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break unsafe
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break bad-update
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break update
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
+      - run: ./lab break ${{ matrix.tests }}
       - name: Cluster status
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
         run: for node in sql1 sql2 sql3; do ./lab ssh "$node" sudo pcs status --full && break; done
@@ -78,5 +68,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: scan-reports
+          name: scan-reports-${{ strategy.job-index }}
           path: /home/runner/lab/scans/*.html
