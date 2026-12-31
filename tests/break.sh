@@ -40,7 +40,7 @@ run_break() { # run_break NAME: check, start watching, break, repair, wait until
   "break_${name//-/_}" "$old" "$helper"
 
   (wait_until 900 "three copies in sync again" in_sync) || { cmd_logs; exit 1; }
-  sleep 10
+  sleep 30 # Microsoft's agent takes the other copies offline for a moment after it picks a primary, and the client can't write then
   kill "$watcher" "$power" || die "a watcher stopped early"
   wait "$watcher" "$power" 2>/dev/null || true
   trap - EXIT
