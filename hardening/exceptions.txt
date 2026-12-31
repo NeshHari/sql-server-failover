@@ -1,4 +1,4 @@
-# CIS Level 2 rules that the lab leaves alone, and why. A scan still counts each of them as failed.
+# CIS Level 2 rules that the lab leaves alone, and why. A scan still counts those that fail.
 
 # Ansible logs in with a key and has no password to type.
 sudo_remove_nopasswd

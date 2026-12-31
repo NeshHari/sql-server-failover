@@ -34,24 +34,24 @@
       ansible.builtin.set_fact:
         patch_packages: "{{ ansible_facts['packages'] }}"
 
-    - name: Remember where the history of its updates ends
+    - name: Record the last package transaction
       ansible.builtin.command: dnf --quiet history list last
       register: patch_history
       changed_when: false
 
-    - name: Remember which kernel it runs
+    - name: Record which kernel it runs
       ansible.builtin.command: uname -r
       register: patch_kernel
       changed_when: false
 
     # If this is the primary, another server takes over first, and only then does this one stop.
-    - name: Move its work to the others
+    - name: Put it in standby, so that the others take over
       ansible.builtin.command: pcs node standby {{ inventory_hostname }} --wait=300
       changed_when: true
 
     - name: Update it, or put it back the way it was
       block:
-        # A new version of SQL Server is a change of its own, so this leaves it alone.
+        # An update to SQL Server can change the database files, which old packages can't undo, so this leaves it out.
         - name: Install every update
           ansible.builtin.dnf:
             name: "*"
@@ -63,7 +63,7 @@
         - name: Restart into the new version
           ansible.builtin.reboot:
 
-        - name: Let it work again
+        - name: Take it out of standby
           ansible.builtin.command: pcs node unstandby {{ inventory_hostname }} --wait=300
           register: patch_unstandby
           changed_when: true
@@ -113,7 +113,7 @@
           until: patch_after.rc == 0
 
       rescue:
-        - name: See which transactions there were since
+        - name: Check for a newer package transaction
           ansible.builtin.command: dnf --quiet history list last
           register: patch_history_now
           changed_when: false
@@ -145,7 +145,7 @@
             that: ansible_facts['packages'] == patch_packages
             fail_msg: "Different: {{ ansible_facts['packages'] | dict2items | difference(patch_packages | dict2items) | map(attribute='key') | join(', ') }}"
 
-        - name: Let it work again after going back
+        - name: Take it out of standby after the rollback
           ansible.builtin.command: pcs node unstandby {{ inventory_hostname }} --wait=300
           register: patch_unstandby
           changed_when: true

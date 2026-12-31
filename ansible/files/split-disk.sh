@@ -20,7 +20,7 @@ move var_log_audit 2G /var/log/audit nodev,nosuid,noexec
 echo 'tmpfs /tmp tmpfs defaults,nodev,nosuid,noexec,size=1G 0 0' >>/etc/fstab
 echo 'tmpfs /dev/shm tmpfs defaults,nodev,nosuid,noexec 0 0' >>/etc/fstab
 
-# Outer folders first, so that each disk lands inside the one around it.
+# Outer folders first, so that each volume is mounted inside its parent.
 for place in var:/var home:/home var_tmp:/var/tmp var_log:/var/log var_log_audit:/var/log/audit; do
   mkdir -p "/mnt/new${place#*:}"
   mount "/dev/split/${place%:*}" "/mnt/new${place#*:}"

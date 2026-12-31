@@ -10,8 +10,8 @@ autotailor --new-profile-id lab --output /root/tailoring.xml "${skip[@]}" "$guid
 # 2 only means that some rules still fail, which the scan at the end counts.
 oscap xccdf eval --remediate --tailoring-file /root/tailoring.xml --profile lab \
   --results /root/hardening.xml "$guide" >/root/hardening.log 2>&1 || [[ $? == 2 ]]
-# Two things the guide's fixes don't do. The guide wants only one logging service, and this profile is written for
-# journald. It also installs a log receiver that nothing here should use.
+# Two things to tidy up after the guide's fixes. The guide wants only one logging service, and this profile is written
+# for journald, so rsyslog goes. The fixes also install a log receiver that nothing here should use.
 systemctl disable --now rsyslog.service
 systemctl mask --now systemd-journal-remote.socket
 # A bad fix could lock everyone out or stop the server from starting, so check the mounts and the SSH settings first.

@@ -3,7 +3,7 @@
   hosts: all
   gather_facts: false
   tasks:
-    # The complete profile, so the rules in hardening/exceptions.txt count as failed.
+    # The complete profile, so the rules in hardening/exceptions.txt are checked too.
     - name: Scan
       ansible.builtin.command: >-
         oscap xccdf eval --profile cis --results /root/scan.xml --report /root/scan.html

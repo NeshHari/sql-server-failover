@@ -12,5 +12,5 @@
   retries: 30
   delay: 3
   until: sql_result.rc == 0
-  # Only this one has passwords in it. Hiding the others would hide why they failed.
+  # Only replica.sql has passwords in it. Hiding the others would hide why they failed.
   no_log: "{{ sql_file == 'replica.sql' }}"

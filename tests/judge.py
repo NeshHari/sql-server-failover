@@ -6,6 +6,7 @@ Prints what happened, in order. It leaves out how long anything took, because SQ
 wants Microsoft's approval before anyone publishes benchmark results. The times stay in the log.
 """
 
+import collections
 import datetime
 import json
 import pathlib
@@ -31,6 +32,19 @@ def fence_events(text):
         if event.get("status") == "success":
             day = event.get("completed").replace(" +", "+").replace("Z", "+00:00")
             yield datetime.datetime.fromisoformat(day).timestamp(), event.get("target")
+
+
+def reasons(text):
+    """What Pacemaker's own log says about why it fenced a server, as (time, text). The planner's own log may be lost
+    if the planner is the server that gets fenced, but every server also logs the count of failed stops and demotes."""
+    pattern = (r"^(\S+) \S+ pacemaker-(?:schedulerd|attrd)\[\d+\]: +(?:warning|notice): "
+               r"(.*(?:will be fenced|recorded for (?:stop|demote) of|fail-count-\S+#(?:stop|demote)_0\[).*)$")
+    said = set()
+    for day, what in re.findall(pattern, text, re.MULTILINE):
+        what = re.sub(r" at \w{3} .*", "", what).strip()
+        if what not in said:
+            said.add(what)
+            yield datetime.datetime.fromisoformat(day).timestamp(), f"Pacemaker: {what}"
 
 
 def overlaps(events):
@@ -89,8 +103,8 @@ def judge(name, old, events, power, fenced, kept):
             could = not could
             story.append((event["to"], "the client's writes worked again" if could else "the client's writes stopped"))
     says = {
-        "confirmed": f"a person confirmed that {old} is off", "resumed": f"{old} woke up",
-        "healed": "the copying was allowed again", "stopped": "the update was undone, and no other server had got it",
+        "confirmed": f"the test confirmed that {old} is off, as a person would", "resumed": f"{old} woke up",
+        "healed": "replication was allowed again", "stopped": "the update was undone, and no other server had got it",
         "early": "another server took over before anyone confirmed",
     }
     story += [(at, says[what]) for what, at in marks.items() if what != "break"]
@@ -100,8 +114,12 @@ def judge(name, old, events, power, fenced, kept):
     working = any(e["to"] < broke for e in saved)
     claims.append((working, "the client was writing before anything broke"))
     count = f"{len(lost)} of {len(confirmed)} confirmed orders were lost"
+    if lost:
+        ways = collections.Counter(order.split("-")[0] for order in lost)
+        count += f" ({', '.join(f'{n} sent ' + ('to the shared address' if to == 'client' else f'straight to {to}') for to, n in sorted(ways.items()))})"
     if name == "unsafe":
-        story.append((max(event["to"] for event in events), count))  # which is what fencing prevents
+        final = [e["who"] for e in events if e["what"] == "role" and e["role"] == "PRIMARY"][-1]
+        story.append((max(event["to"] for event in events), f"in the end only {final} was the primary, and {count}"))
     else:
         claims.append((bool(confirmed) and not lost, count))
     claims.append((len(back) >= 20, "the client could write again, and kept writing"))
@@ -141,7 +159,7 @@ def judge(name, old, events, power, fenced, kept):
         claims.append((untouched, "nothing was fenced"))
     if name == "no-fence":
         claims.append((not fence or fence > marks["confirmed"], "fencing failed, as it should without a power control"))
-        claims.append((bool("early" not in marks and took_over and took_over > marks["confirmed"]), "nobody took over until a person confirmed that the server was off"))
+        claims.append((bool("early" not in marks and took_over and took_over > marks["confirmed"]), "nobody took over until the test confirmed that the server was off"))
     if name == "copying":
         alone = [e for e in events if e["what"] == "saved" and e["from"] > broke and e["to"] < marks["healed"]]
         tried = [e for e in failed if e["to"] < marks["healed"]]
@@ -200,10 +218,23 @@ def self_test():
     assert not verdict(events=without(lambda e: e["who"] == "sql3")), "missed that nobody watched a server"
     assert not verdict(events=[at(2, "lab", "break")], cut=[], fenced=[], kept=(), name="crash"), "passed a test that saw nothing"
     assert not verdict(name="unsafe", cut=[], fenced=[]), "missed that the unsafe test showed nothing"
+    both = [*good, *(role(11 + n / 10, "sql1", "PRIMARY") for n in range(9)), role(11, "sql2", "PRIMARY"),
+            at(11.5, "sql1", "saved", order="sql1-7-1"), at(11.6, "client", "saved", order="client-7-1")]
+    story, _ = judge("unsafe", "sql1", sorted(both, key=lambda e: e["from"]), [], [], everything)
+    assert story[-1][1] == ("in the end only sql2 was the primary, and 2 of 33 confirmed orders were lost "
+                            "(1 sent to the shared address, 1 sent straight to sql1)"), story[-1]
     assert not verdict(name="no-fence", fenced=[], events=[*good, at(8.5, "lab", "early"), at(8.6, "lab", "confirmed")]), "missed an early takeover"
     assert not verdict(name="update"), "missed that a planned move fenced a server"
     assert not verdict(name="bad-update", cut=[], fenced=[]), "missed that a bad update moved the primary"
     assert not verdict(name="copying", events=[*good, at(12.5, "lab", "healed")]), "missed a write that only one server had"
+    log = (
+        "1970-01-01T00:00:05+00:00 sql2 pacemaker-schedulerd[9]: warning: Cluster node sql1 will be fenced: orders:0 failed there\n"
+        "1970-01-01T00:00:06+00:00 sql2 pacemaker-schedulerd[9]: warning: Cluster node sql1 will be fenced: orders:0 failed there\n"
+        "1970-01-01T00:00:06+00:00 sql2 pacemaker-schedulerd[9]: notice: Something else\n"
+        "1970-01-01T00:00:07+00:00 sql3 pacemaker-attrd[9]: notice: Setting fail-count-orders#stop_0[sql1]: (unset) -> INFINITY\n")
+    assert list(reasons(log)) == [
+        (5, "Pacemaker: Cluster node sql1 will be fenced: orders:0 failed there"),
+        (7, "Pacemaker: Setting fail-count-orders#stop_0[sql1]: (unset) -> INFINITY")]
     print("the judge catches every kind of failure it should")
 
 
@@ -216,7 +247,9 @@ def main():
     power = list(power_events(pathlib.Path(f"{log}.power").read_text()))
     fenced = list(fence_events(pathlib.Path(f"{log}.fencing").read_text()))
     kept = set(pathlib.Path(f"{log}.orders").read_text().split())
-    sys.exit(not report(*judge(name, old, events, power, fenced, kept)))
+    story, claims = judge(name, old, events, power, fenced, kept)
+    why = [(at, what) for at, what in reasons(pathlib.Path(f"{log}.cluster").read_text()) if at > story[0][0]]
+    sys.exit(not report(sorted(story + why), claims))
 
 
 main()

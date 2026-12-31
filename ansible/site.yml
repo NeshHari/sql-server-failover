@@ -12,20 +12,20 @@
       # 2 means that it finished with a warning.
       failed_when: site_first_start.rc not in [0, 2, 127]
 
-    - name: Read what this server is
+    - name: Gather facts about the server
       ansible.builtin.setup:
 
-    # CIS wants these on disks of their own, so that a full log can't stop the rest.
-    - name: Give /var, the logs and /home disks of their own
+    # CIS wants these on volumes of their own, so that a full log can't stop the rest.
+    - name: Give /var, the logs and /home volumes of their own
       ansible.builtin.script:
         cmd: split-disk.sh
         creates: /etc/split-disk-done
 
-    - name: Start with the new disks
+    - name: Restart onto the new volumes
       ansible.builtin.reboot:
       when: ansible_facts['mounts'] | selectattr('mount', 'equalto', '/var') | length == 0
 
-    - name: Put every server's name on the data network
+    - name: Point every server's name at its address on the data network
       ansible.builtin.blockinfile:
         path: /etc/hosts
         block: |
@@ -104,9 +104,9 @@
 
     # Microsoft's free edition for development and testing. It isn't licensed for production.
     # SQL Server 2025 sometimes crashes in its very first seconds on a busy computer. So this takes one server
-    # at a time and tries again, always from nothing. The last command marks the server as done, so a finished
+    # at a time and tries again, each time from an empty folder. The last command marks the server as done, so a finished
     # one is never emptied.
-    - name: Choose the edition and set the first password
+    - name: Empty SQL Server's data folder, choose the edition and set the first password
       ansible.builtin.shell: |
         set -e
         systemctl stop mssql-server
@@ -140,7 +140,7 @@
       loop: [server.crt, server.key, endpoint.pfx]
       notify: Restart SQL Server
 
-    - name: Accept only encrypted connections, and allow copies of a database
+    - name: Accept only encrypted connections, and switch on availability groups
       ansible.builtin.template:
         src: mssql.conf.j2
         dest: /var/opt/mssql/mssql.conf
@@ -150,7 +150,7 @@
       notify: Restart SQL Server
 
     # Only the three servers, and the test client on the host, may connect.
-    - name: Open the firewall to them
+    - name: Open the firewall to the three servers and the test client
       ansible.posix.firewalld:
         rich_rule: rule family="ipv4" source address="{{ item.0 }}" {{ item.1 }} accept
         permanent: true
@@ -251,7 +251,7 @@
         creates: /etc/corosync/corosync.conf
       when: inventory_hostname == 'sql1'
 
-    # From now on they recognise each other by a token, so nobody needs to be able to log in with it.
+    # From now on they recognise each other by a token, so nobody needs this password any more.
     - name: Lock the password that the servers used to add each other
       ansible.builtin.user:
         name: hacluster

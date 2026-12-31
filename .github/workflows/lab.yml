@@ -1,15 +1,14 @@
 ---
-# Builds the whole lab on one of GitHub's own machines, hardens it, breaks it and judges the result.
+# Builds the whole lab on a GitHub-hosted runner, hardens it, breaks it and judges the result.
 # Anyone can open a run and read what happened.
 name: Lab
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths-ignore: ["**.md", LICENSE]
+    paths-ignore: ["**.md", LICENSE, "website/**", .github/workflows/website.yml]
 permissions:
   contents: read
-concurrency: lab
 jobs:
   lab:
     runs-on: ubuntu-24.04

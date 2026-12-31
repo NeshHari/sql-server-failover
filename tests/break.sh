@@ -22,7 +22,7 @@ put_back() { # put_back OLD_PRIMARY HELPER
 }
 
 run_break() { # run_break NAME: check, start watching, break, repair, wait until whole again, judge
-  local name=$1 old helper watcher power
+  local name=$1 old helper watcher power node
   wait_until 600 "three copies in sync" in_sync # never start on a lab that has not recovered
   old=$(primary sql1)
   [[ -n $old ]] || die "the cluster has no primary"
@@ -32,7 +32,7 @@ run_break() { # run_break NAME: check, start watching, break, repair, wait until
   # libvirt says when a server really lost its power, whoever did it.
   virsh event --all --loop --timestamp >"$LOG.power" 2>/dev/null & power=$!
   MANAGEMENT_NET=$MANAGEMENT_NET SHARED_IP=$SHARED_IP "$VENV/bin/python" "$ROOT/tests/watch.py" --state "$STATE" >>"$LOG" & watcher=$!
-  # shellcheck disable=SC2064 # these are known now, and gone when it runs
+  # shellcheck disable=SC2064 # fill in the values now, because they're gone when it runs
   trap "kill $watcher $power 2>/dev/null; put_back $old $helper >/dev/null" EXIT
   sleep 10
 
@@ -46,7 +46,10 @@ run_break() { # run_break NAME: check, start watching, break, repair, wait until
   trap - EXIT
   "$VENV/bin/python" "$ROOT/tests/watch.py" --state "$STATE" --orders >"$LOG.orders"
   on "$helper" sudo crm_mon --one-shot --output-as=xml --include=fencing --fence-history=3 >"$LOG.fencing"
-  on "$helper" sudo journalctl --boot --no-pager --output=short-iso --since="-20min" --unit=pacemaker --unit=corosync >"$LOG.cluster" || true
+  # Only the server that Pacemaker chose to do the planning writes down why it fenced another one.
+  for node in $NODES; do
+    on "$node" sudo journalctl --no-pager --output=short-iso --since="-20min" --unit=pacemaker --unit=corosync || true
+  done | sort >"$LOG.cluster"
   "$VENV/bin/python" "$ROOT/tests/judge.py" "$name" "$old" "$LOG"
 }
 
@@ -64,7 +67,7 @@ break_crash() {
   sleep 60
 }
 
-# The power goes. The cluster fences the server anyway, because from outside it can't know.
+# The power goes. The cluster fences the server anyway, because it can't tell from outside that the server is off.
 break_kill() {
   note break
   virsh destroy "$1" >/dev/null
@@ -104,7 +107,7 @@ break_no_fence() {
   virsh start "$1" >/dev/null
 }
 
-# Only the copying between the databases is blocked. The primary is healthy, keeps the shared address and
+# Only replication between the databases is blocked. The primary is healthy, keeps the shared address and
 # still has the cluster's votes, so nothing but the rule that a write needs two servers protects the data.
 break_copying() {
   on "$1" sudo nft -f - <<'RULES'
@@ -143,7 +146,7 @@ break_update() {
 }
 
 # An update that stops SQL Server from starting. The first server to get it must notice, go back to the old
-# version and stop the rest.
+# version, and the others must never get it.
 break_bad_update() {
   local node version first
   local -A before

@@ -52,7 +52,7 @@ cmd_setup() { # Install the tools, and create every key and password
   uv pip install --quiet --python "$VENV/bin/python" -r "$ROOT/requirements.txt"
   [[ -f $STATE/ssh-key ]] || ssh-keygen -q -t ed25519 -N '' -C sql-server-failover -f "$STATE/ssh-key"
   local name
-  # SQL Server wants three of capitals, small letters, digits and symbols, and never the login's own name.
+  # SQL Server wants at least three of these: capitals, small letters, digits, symbols. A password can't contain its login's name.
   for name in sa cluster reader writer master-key endpoint hacluster; do
     [[ -s $STATE/secrets/$name ]] || printf 'Zq9-%s' "$(openssl rand -hex 16)" >"$STATE/secrets/$name"
   done
@@ -66,7 +66,7 @@ cmd_setup() { # Install the tools, and create every key and password
       openssl x509 -req -CA "$STATE/ca.crt" -CAkey "$STATE/ca.key" -set_serial "0x01$(openssl rand -hex 15)" -days 825 \
         -extfile <(printf 'subjectAltName=DNS:orders.lab.test\nextendedKeyUsage=serverAuth\n') -out "$STATE/server.crt" 2>/dev/null
   fi
-  # The copies of the database prove who they are to each other with this one.
+  # The three copies of the database identify themselves to each other with this certificate.
   if [[ ! -s $STATE/endpoint.pfx ]]; then
     openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=SQL Server endpoint" \
       -keyout "$STATE/endpoint.key" -out "$STATE/endpoint.crt" 2>/dev/null
@@ -159,13 +159,13 @@ cmd_verify() { play verify "$@"; }  # Is every copy in sync, the cluster whole a
 
 primary() { on "$1" sudo crm_resource --resource orders-clone --locate 2>/dev/null | sed -nE 's/.*running on: (sql[0-9]) (Promoted|Master).*/\1/p'; }
 
-cmd_patch() { # Install every update, one server at a time and the primary last
+cmd_patch() { # Install every update except SQL Server's own, one server at a time and the primary last
   local node old
   old=$(primary sql1)
   [[ -n $old ]] || die "the cluster has no primary"
   for node in ${NODES/$old/} "$old"; do
     say "Updating $node"
-    play patch --limit "$node" "$@" || die "stopped at $node, before any server after it"
+    play patch --limit "$node" "$@" || die "stopped at $node; the servers after it were not updated"
   done
 }
 
@@ -174,12 +174,12 @@ cmd_scan() { # Score every server against CIS Level 2
   "$VENV/bin/python" "$ROOT/tests/score.py" "$STATE/scans" "$ROOT/hardening/exceptions.txt"
 }
 
-cmd_break() { # Break it: move, crash, copying, kill, freeze, unplug, no-fence, unsafe, bad-update or update
+cmd_break() { # Run tests: move, crash, copying, kill, freeze, unplug, no-fence, unsafe, bad-update or update
   [[ $# -gt 0 ]] || die "usage: ./lab break move|crash|copying|kill|freeze|unplug|no-fence|unsafe|bad-update|update..."
   # shellcheck source=tests/break.sh
   source "$ROOT/tests/break.sh"
   local name
-  for name in "$@"; do declare -F "break_${name//-/_}" >/dev/null || die "cannot do $name"; done
+  for name in "$@"; do declare -F "break_${name//-/_}" >/dev/null || die "unknown test: $name"; done
   for name in "$@"; do run_break "$name"; done
 }
 
