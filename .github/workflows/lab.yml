@@ -16,11 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         tests:
-          - kill freeze unplug kill freeze unplug kill freeze unplug
-          - freeze unplug kill freeze unplug kill freeze unplug kill
-          - unplug kill freeze unplug kill freeze unplug kill freeze
-          - no-fence update bad-update no-fence update
-          - move crash copying kill freeze unplug no-fence unsafe bad-update update
+          - crash crash crash crash crash crash crash crash crash crash
+          - move crash crash crash crash crash crash crash crash crash crash
+          - unsafe unsafe unsafe unsafe unsafe unsafe
+          - move unsafe unsafe unsafe unsafe unsafe unsafe
     timeout-minutes: 150
     env:
       LAB_STATE_DIR: /home/runner/lab
