@@ -22,11 +22,11 @@ def main():
     folder, exceptions = map(pathlib.Path, sys.argv[1:])
     explained = {line.split()[0] for line in exceptions.read_text().splitlines() if line.strip() and line[0] != "#"}
     surprises = []
-    print("| Server | Checks | Passed before | Passed now | Failed now |\n|---|---|---|---|---|")
+    print("| Server | Passed before | Passed now | Failed now |\n|---|---|---|---|")
     for server in sorted(path.name.split(".")[0] for path in folder.glob("*.scan.xml")):
         (old, old_failed), (passed, failed) = (read(folder / f"{server}.{when}.xml") for when in ("before", "scan"))
-        print(f"| {server} | {len(passed + failed)} | {len(old)} ({len(old) / len(old + old_failed):.1%}) "
-              f"| {len(passed)} ({len(passed) / len(passed + failed):.1%}) | {len(failed)} |")
+        before, now = len(old + old_failed), len(passed + failed) # not every check applies both times
+        print(f"| {server} | {len(old)} of {before} ({len(old) / before:.1%}) | {len(passed)} of {now} ({len(passed) / now:.1%}) | {len(failed)} |")
         surprises += [f"{server} failed a rule that isn't in the list of exceptions: {name}" for name in failed if name not in explained]
     print("\n".join(surprises))
     sys.exit(bool(surprises))

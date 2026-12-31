@@ -55,11 +55,11 @@ jobs:
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
       - run: ./lab break no-fence
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break unsafe
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
       - run: ./lab break bad-update
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
       - run: ./lab break update
+        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
+      - run: ./lab break unsafe
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
       - name: Cluster status
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}

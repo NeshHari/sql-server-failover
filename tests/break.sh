@@ -33,7 +33,7 @@ cluster_log() { # cluster_log SINCE
 }
 
 run_break() { # run_break NAME: check, start watching, break, repair, wait until whole again, judge
-  local name=$1 old helper watcher power
+  local name=$1 old helper watcher power stuck=
   wait_until 600 "three copies in sync" in_sync # never start on a lab that has not recovered
   old=$(primary sql1)
   [[ -n $old ]] || die "the cluster has no primary"
@@ -54,13 +54,15 @@ run_break() { # run_break NAME: check, start watching, break, repair, wait until
     cluster_log -25min
     grep -E 'pacemaker-(controld|schedulerd)' "$LOG.cluster" | head -n 400
     cmd_logs
-    exit 1
+    # Without fencing the copies can differ so much that no server can become the primary. That's a result too.
+    [[ $name == unsafe ]] || exit 1
+    note stuck; stuck=1
   }
   sleep 30 # Microsoft's agent takes the other copies offline for a moment after it picks a primary, and the client can't write then
   kill "$watcher" "$power" || die "a watcher stopped early"
   wait "$watcher" "$power" 2>/dev/null || true
   trap - EXIT
-  "$VENV/bin/python" "$ROOT/tests/watch.py" --state "$STATE" --orders >"$LOG.orders"
+  "$VENV/bin/python" "$ROOT/tests/watch.py" --state "$STATE" --orders >"$LOG.orders" || [[ -n $stuck ]]
   on "$helper" sudo crm_mon --one-shot --output-as=xml --include=fencing --fence-history=3 >"$LOG.fencing"
   cluster_log -20min
   "$VENV/bin/python" "$ROOT/tests/judge.py" "$name" "$old" "$LOG"

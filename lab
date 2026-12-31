@@ -229,7 +229,8 @@ cmd_check() { # Lint everything, and test the code that judges the results
 
 cmd_all() { # Set up, build, scan and run every test
   cmd_setup; cmd_up; cmd_provision; cmd_verify; cmd_scan
-  cmd_break move crash copying kill freeze unplug no-fence unsafe bad-update update
+  # Without fencing the lab may not recover, so that test comes last.
+  cmd_break move crash copying kill freeze unplug no-fence bad-update update unsafe
 }
 
 cmd_help() { # Show this list

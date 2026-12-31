@@ -106,6 +106,7 @@ def judge(name, old, events, power, fenced, kept):
         "confirmed": f"the test confirmed that {old} is off, as a person would", "resumed": f"{old} woke up",
         "healed": "replication was allowed again", "stopped": "the update was undone, and no other server had got it",
         "early": "another server took over before anyone confirmed",
+        "stuck": "no server could become the primary again, so the database stayed down",
     }
     story += [(at, says[what]) for what, at in marks.items() if what != "break"]
 
@@ -117,12 +118,13 @@ def judge(name, old, events, power, fenced, kept):
     if lost:
         ways = collections.Counter(order.split("-")[0] for order in lost)
         count += f" ({', '.join(f'{n} sent ' + ('to the shared address' if to == 'client' else f'straight to {to}') for to, n in sorted(ways.items()))})"
-    if name == "unsafe":
+    if name == "unsafe" and "stuck" not in marks:
         final = [e["who"] for e in events if e["what"] == "role" and e["role"] == "PRIMARY"][-1]
         story.append((max(event["to"] for event in events), f"in the end only {final} was the primary, and {count}"))
-    else:
+    elif name != "unsafe":
         claims.append((bool(confirmed) and not lost, count))
-    claims.append((len(back) >= 20, "the client could write again, and kept writing"))
+    if "stuck" not in marks:
+        claims.append((len(back) >= 20, "the client could write again, and kept writing"))
     # If a watcher had died, its silence would look like a server with no problems.
     end = max(event["to"] for event in events)
     alive = {e["who"] for e in events if e["what"] == "role" and e["role"] != "NO ANSWER" and e["to"] > end - 5}
@@ -223,6 +225,9 @@ def self_test():
     story, _ = judge("unsafe", "sql1", sorted(both, key=lambda e: e["from"]), [], [], everything)
     assert story[-1][1] == ("in the end only sql2 was the primary, and 2 of 33 confirmed orders were lost "
                             "(1 sent to the shared address, 1 sent straight to sql1)"), story[-1]
+    stuck = [*(event for event in both if event["what"] != "saved" or event["from"] < 2), at(13, "lab", "stuck")]
+    assert verdict(name="unsafe", cut=[], fenced=[], events=stuck, kept=()), "failed a split-brain that nothing recovered from"
+    assert not verdict(events=stuck, kept=()), "missed that a fenced cluster never recovered"
     assert not verdict(name="no-fence", fenced=[], events=[*good, at(8.5, "lab", "early"), at(8.6, "lab", "confirmed")]), "missed an early takeover"
     assert not verdict(name="update"), "missed that a planned move fenced a server"
     assert not verdict(name="bad-update", cut=[], fenced=[]), "missed that a bad update moved the primary"
