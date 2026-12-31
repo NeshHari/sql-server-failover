@@ -17,6 +17,19 @@ import xml.etree.ElementTree as ElementTree
 FENCED = {"kill", "freeze", "unplug"}  # the old primary must lose its power before another takes over
 STAYS = {"crash", "copying"}  # the old primary may keep its role
 PLANNED = {"move", "update"}  # nothing is broken, so nothing may be fenced
+# The alerts that must arrive in each test, and the ones that also may, because it depends on how long a step takes.
+ALERTS = {
+    "move": ("", "NoWrites"),
+    "crash": ("SqlServerRestarted", "NoWrites"),
+    "copying": ("NoWrites", ""),
+    "kill": ("ServerRestarted", "NoWrites ServerDown"),
+    "freeze": ("ServerRestarted", "NoWrites ServerDown"),
+    "unplug": ("ServerRestarted", "NoWrites ServerDown"),
+    "no-fence": ("FencingFailed NoWrites ServerDown ServerRestarted", "CopyOutOfSync"),
+    "unsafe": ("FencingOff TwoPrimaries", "NoWrites FencingFailed ServerDown CopyOutOfSync SqlServerDown"),
+    "bad-update": ("", ""),
+    "update": ("", "NoWrites"),
+}
 
 
 def power_events(text):
@@ -130,6 +143,25 @@ def judge(name, old, events, power, fenced, kept):
     alive = {e["who"] for e in events if e["what"] == "role" and e["role"] != "NO ANSWER" and e["to"] > end - 5}
     claims.append((len(alive) == 3, "all three servers were being watched until the end"))
 
+    must, may = (set(names.split()) for names in ALERTS[name])
+    if name == "crash" and off:  # the cluster fenced the server, so SQL Server didn't come back by itself
+        must, may = {"ServerRestarted"}, may | {"ServerDown", "SqlServerRestarted"}
+    sent, active = [], set()
+    for event in events:
+        if event["who"] == "alerts" and event["from"] > broke:
+            alert = event["alert"] + (f" ({event['server']})" if event["server"] else "")
+            if event["what"] == "firing" and alert not in active:
+                active.add(alert)
+                sent.append(event["alert"])
+                story.append((event["from"], f"alert: {alert}"))
+            elif event["what"] == "resolved":
+                active.discard(alert)
+    missing, wrong = sorted(must - set(sent)), sorted(set(sent) - must - may)
+    claims.append((not missing, "every alert arrived that had to" + (f", except {', '.join(missing)}" if missing else "")))
+    claims.append((not wrong, "no alert arrived that shouldn't have" + (f", except {', '.join(wrong)}" if wrong else "")))
+    if "stuck" not in marks:
+        claims.append((not active, "every alert ended" + (f", except {', '.join(sorted(active))}" if active else "")))
+
     both = overlaps([e for e in events if e["from"] > broke])
     # Writes that the old primary confirmed when another server already had its role.
     late = [e for e in events if e["what"] == "saved" and e["who"] == old and took_over and e["to"] > took_over]
@@ -200,7 +232,10 @@ def self_test():
         "1970-01-01 00:00:06.000+0000: event 'lifecycle' for domain 'sql1': Started Booted\n"))
     assert [event[0] for event in power] == [5, 6], power
 
-    def verdict(name="freeze", events=good, cut=power, fenced=((7, "sql1"),), kept=everything):
+    def verdict(name="freeze", events=good, cut=power, fenced=((7, "sql1"),), kept=everything, alerts=None, ended=True):
+        for alert in ALERTS[name][0].split() if alerts is None else alerts:
+            events = [*events, at(10.5, "alerts", "firing", alert=alert, server="sql1")]
+            events += [at(11.5, "alerts", "resolved", alert=alert, server="sql1")] if ended else []
         return all(passed for passed, _ in judge(name, "sql1", sorted(events, key=lambda e: e["from"]), cut, fenced, set(kept))[1])
 
     def without(test):
@@ -208,6 +243,10 @@ def self_test():
 
     assert verdict()
     assert not verdict(kept=everything - {"a"}), "missed a lost order"
+    assert verdict(alerts=["ServerRestarted", "NoWrites"])
+    assert not verdict(alerts=[]), "missed that no alert arrived"
+    assert not verdict(alerts=["ServerRestarted", "TwoPrimaries"]), "missed a false alert"
+    assert not verdict(ended=False), "missed an alert that never ended"
     assert not verdict(events=[*good, role(9.05, "sql1", "PRIMARY")]), "missed two primaries"
     assert not verdict(events=[*good, role(11, "sql2", "PRIMARY"), role(11, "sql3", "PRIMARY")]), "missed two new primaries"
     assert not verdict(events=[*good, role(12.3, "sql1", "PRIMARY"), role(12.6, "sql2", "PRIMARY")]), "missed two primaries that were asked in turn"

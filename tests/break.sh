@@ -35,6 +35,7 @@ cluster_log() { # cluster_log SINCE
 run_break() { # run_break NAME: check, start watching, break, repair, wait until whole again, judge
   local name=$1 old helper watcher power stuck=
   wait_until 600 "three copies in sync" in_sync # never start on a lab that has not recovered
+  wait_until 600 "the last alerts to end" no_alerts
   old=$(primary sql1)
   [[ -n $old ]] || die "the cluster has no primary"
   helper=$(other "$old")
@@ -58,6 +59,7 @@ run_break() { # run_break NAME: check, start watching, break, repair, wait until
     [[ $name == unsafe ]] || exit 1
     note stuck; stuck=1
   }
+  [[ -n $stuck ]] || (wait_until 600 "the alerts to end" no_alerts) || { cmd_alerts; exit 1; }
   sleep 30 # Microsoft's agent takes the other copies offline for a moment after it picks a primary, and the client can't write then
   kill "$watcher" "$power" || die "a watcher stopped early"
   wait "$watcher" "$power" 2>/dev/null || true

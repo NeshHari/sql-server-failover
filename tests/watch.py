@@ -8,6 +8,7 @@ All times come from this one computer's clock, so they can be compared.
 """
 
 import argparse
+import http.server
 import json
 import logging
 import os
@@ -114,6 +115,20 @@ def watcher(name, address):
         time.sleep(0.2)
 
 
+class Alerts(http.server.BaseHTTPRequestHandler):
+    """Alertmanager sends its messages here, as it would to a chat or a pager."""
+
+    def do_POST(self):
+        message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        for alert in message["alerts"]:
+            log(time.time(), "alerts", alert["status"], alert=alert["labels"]["alertname"], server=alert["labels"].get("server"))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
 def check():
     """Exactly one primary, and three copies that have everything."""
     primaries, in_sync = [], 0
@@ -154,6 +169,8 @@ def main():
         orders()
         return
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+    alerts = http.server.ThreadingHTTPServer(("127.0.0.1", 9095), Alerts)
+    threading.Thread(target=alerts.serve_forever, daemon=True).start()
     threads = [threading.Thread(target=client)]
     threads += [threading.Thread(target=watcher, args=(f"sql{n}", server_address(n))) for n in (1, 2, 3)]
     for thread in threads:

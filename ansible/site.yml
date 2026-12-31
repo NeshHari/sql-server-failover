@@ -279,3 +279,64 @@
       ansible.builtin.user:
         name: hacluster
         password_lock: true
+
+- name: Let Prometheus watch the servers
+  hosts: all
+  any_errors_fatal: true
+  vars:
+    # Each program, its port, and the user it runs as. Pacemaker and corosync only answer root.
+    site_exporters:
+      - {name: node_exporter, port: 9100, user: DynamicUser=true}
+      - {name: ha_cluster_exporter, port: 9664, user: User=root}
+  tasks:
+    - name: Copy the two programs that answer Prometheus
+      ansible.builtin.copy:
+        src: "{{ state }}/tools/{{ item.name }}"
+        dest: "/usr/local/bin/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ site_exporters }}"
+      notify: Restart what answers Prometheus
+
+    - name: Make a service of each, which can only read
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description={{ item.name }} for Prometheus
+          Wants=network-online.target
+          After=network-online.target
+
+          [Service]
+          ExecStart=/usr/local/bin/{{ item.name }} --web.listen-address={{ ansible_host }}:{{ item.port }}
+          {{ item.user }}
+          Restart=always
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+
+          [Install]
+          WantedBy=multi-user.target
+        dest: "/etc/systemd/system/{{ item.name }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ site_exporters }}"
+      notify: Restart what answers Prometheus
+
+    - name: Open the firewall to Prometheus, which runs on the host
+      ansible.posix.firewalld:
+        rich_rule: rule family="ipv4" source address="{{ management_net }}.1" port port="{{ item.port }}" protocol="tcp" accept
+        permanent: true
+        immediate: true
+        state: enabled
+      loop: "{{ site_exporters }}"
+
+  handlers:
+    - name: Restart what answers Prometheus
+      ansible.builtin.systemd_service:
+        name: "{{ item.name }}"
+        state: restarted
+        enabled: true
+        daemon_reload: true
+      loop: "{{ site_exporters }}"
