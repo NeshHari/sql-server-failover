@@ -5,7 +5,7 @@ name: Lab
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, alerts]
     paths-ignore: ["**.md", LICENSE, "website/**", .github/workflows/website.yml]
 permissions:
   contents: read
@@ -66,7 +66,12 @@ jobs:
         if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
       - name: Cluster status
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: for node in sql1 sql2 sql3; do ./lab ssh "$node" sudo pcs status --full && break; done
+        run: |
+          for node in sql1 sql2 sql3; do ./lab ssh "$node" sudo pcs status --full && break; done
+          sudo du -shc /var/lib/libvirt/images/sql-server-failover/* /home/runner/lab/*; free -m
+          for node in sql1 sql2 sql3; do
+            ./lab ssh "$node" "ps -o rss,cputime,label,args -C node_exporter,ha_cluster_exporter; sudo ausearch -m avc -ts boot | tail -n 5"
+          done
       - name: Server logs
         if: failure()
         run: |
