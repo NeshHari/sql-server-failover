@@ -32,7 +32,7 @@ wait_until() { # wait_until SECONDS DESCRIPTION COMMAND...
 on() { # on NODE COMMAND...: run a command on a server, over the management network
   local node=$1; shift
   ssh -i "$STATE/ssh-key" -o UserKnownHostsFile="$STATE/known_hosts" -o StrictHostKeyChecking=accept-new \
-    -o LogLevel=ERROR -o ConnectTimeout=5 "lab@$MANAGEMENT_NET.1$(number "$node")" "$@"
+    -o LogLevel=ERROR -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=8 "lab@$MANAGEMENT_NET.1$(number "$node")" "$@"
 }
 
 play() { # play PLAYBOOK [ARGS...]
@@ -185,6 +185,21 @@ cmd_break() { # Run tests: move, crash, copying, kill, freeze, unplug, no-fence,
 
 cmd_status() { on "${1:-sql1}" sudo pcs status --full; }           # Show the cluster's status
 cmd_ssh() { on "${1:?usage: ./lab ssh NODE [COMMAND]}" "${@:2}"; } # Open a shell on a server
+
+cmd_logs() { # Show the cluster's status and what each server logged last
+  local node what
+  for what in check report; do
+    MANAGEMENT_NET=$MANAGEMENT_NET SHARED_IP=$SHARED_IP "$VENV/bin/python" "$ROOT/tests/watch.py" --state "$STATE" "--$what" 2>&1 | tail -n 20 || true
+  done
+  for node in $NODES; do on "$node" sudo pcs status --full && break; done
+  for node in $NODES; do
+    say "$node: $(virsh domstate "$node" --reason)"
+    on "$node" "uptime; free -m; df -h /var; systemctl --no-pager --lines=0 status mssql-server pacemaker corosync
+      sudo journalctl --no-pager --output=short-iso --lines=60 --priority=warning
+      sudo journalctl --no-pager --output=short-iso --lines=40 --unit=pacemaker
+      sudo tail -n 100 /var/opt/mssql/log/errorlog | tr -d '\\000'" || true
+  done
+}
 
 cmd_down() { # Delete the servers and their data (needs --yes)
   [[ ${1:-} == --yes ]] || die "this deletes the lab's servers and their data; run ./lab down --yes"

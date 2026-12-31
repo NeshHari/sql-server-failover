@@ -26,6 +26,12 @@ NAME = "orders.lab.test"  # the name in the servers' certificate
 ROLE = "select role_desc from sys.dm_hadr_availability_replica_states where is_local = 1"
 SYNC = """select count(*) from sys.dm_hadr_database_replica_states
   where synchronization_state_desc = 'SYNCHRONIZED' and is_suspended = 0"""
+# What one server knows about each copy. The primary knows about all three, the others about their own.
+COPIES = """select r.replica_server_name, s.role_desc, s.connected_state_desc, s.last_connect_error_description,
+    d.synchronization_state_desc, d.database_state_desc, d.is_suspended, d.suspend_reason_desc,
+    d.last_received_lsn, d.last_hardened_lsn, d.last_redone_lsn, d.last_commit_lsn, d.recovery_lsn, d.log_send_queue_size, d.redo_queue_size
+  from sys.dm_hadr_availability_replica_states s join sys.availability_replicas r on r.replica_id = s.replica_id
+    left join sys.dm_hadr_database_replica_states d on d.replica_id = s.replica_id"""
 
 
 class Server:
@@ -121,6 +127,17 @@ def check():
     sys.exit(not (len(primaries) == 1 and in_sync == 3 and client_works))
 
 
+def report():
+    """What every server says about the copies, for finding out what went wrong."""
+    for number in (1, 2, 3):
+        try:
+            server = Server(server_address(number), "observer", secret("reader"), "master")
+            print(f"sql{number}:", *server.run("select name, state_desc from sys.databases where database_id > 4", rows=True))
+            print(*server.run(COPIES, rows=True), sep="\n")
+        except Exception as error:
+            print(f"sql{number}: {error!r}")
+
+
 def orders():
     """Every order that the database has now."""
     rows = Server(SHARED_IP, "client", secret("writer"), "orders").run("select id from placed", rows=True)
@@ -128,6 +145,9 @@ def orders():
 
 
 def main():
+    if options.report:
+        report()
+        return
     if options.check:
         check()
     if options.orders:
@@ -145,6 +165,7 @@ def main():
 parser = argparse.ArgumentParser()
 parser.add_argument("--state", type=pathlib.Path, required=True)
 parser.add_argument("--check", action="store_true")
+parser.add_argument("--report", action="store_true")
 parser.add_argument("--orders", action="store_true")
 options = parser.parse_args()
 STATE = options.state

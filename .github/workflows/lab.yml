@@ -67,7 +67,8 @@ jobs:
       - name: Server logs
         if: failure()
         run: |
-          free -m; virsh list --all
+          ./lab logs || true
+          free -m; df -h /; virsh list --all
           for node in sql1 sql2 sql3; do
             echo "== $node"
             virsh domstate "$node" --reason

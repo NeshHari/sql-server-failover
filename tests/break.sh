@@ -39,7 +39,7 @@ run_break() { # run_break NAME: check, start watching, break, repair, wait until
   say "$name: $old is the primary"
   "break_${name//-/_}" "$old" "$helper"
 
-  wait_until 900 "three copies in sync again" in_sync
+  (wait_until 900 "three copies in sync again" in_sync) || { cmd_logs; exit 1; }
   sleep 10
   kill "$watcher" "$power" || die "a watcher stopped early"
   wait "$watcher" "$power" 2>/dev/null || true
