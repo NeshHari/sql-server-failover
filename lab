@@ -45,11 +45,24 @@ play() { # play PLAYBOOK [ARGS...]
 }
 
 cmd_setup() { # Install the tools, and create every key and password
-  need uv; need openssl; need ssh-keygen
+  need uv; need openssl; need ssh-keygen; need curl
   umask 077
-  mkdir -p "$STATE"/{secrets,logs,scans,results}
+  mkdir -p "$STATE"/{secrets,logs,scans,results,tools}
   uv venv --quiet --allow-existing --python 3.13 "$VENV"
   uv pip install --quiet --python "$VENV/bin/python" -r "$ROOT/requirements.txt"
+  local hash url file
+  while read -r hash url; do
+    file=$STATE/tools/${url##*/}
+    [[ ! -f $file ]] || continue
+    curl -fsSL -o "$file.tmp" "$url"
+    sha256sum --check --quiet <<<"$hash  $file.tmp" || die "$url is not the file it should be"
+    if [[ $file == *.tar.gz ]]; then
+      tar -xzf "$file.tmp" -C "$STATE/tools" --strip-components=1
+    else
+      gunzip -c "$file.tmp" >"$STATE/tools/ha_cluster_exporter"
+    fi
+    mv "$file.tmp" "$file"
+  done < <(grep -v '^#' "$ROOT/monitoring/tools.txt")
   [[ -f $STATE/ssh-key ]] || ssh-keygen -q -t ed25519 -N '' -C sql-server-failover -f "$STATE/ssh-key"
   local name
   # SQL Server wants at least three of these: capitals, small letters, digits, symbols. A password can't contain its login's name.
@@ -157,15 +170,57 @@ cmd_power() { # Start the power controls that the cluster uses for fencing
 cmd_provision() { play site "$@"; } # Harden the servers, then install SQL Server and the cluster
 cmd_verify() { play verify "$@"; }  # Is every copy in sync, the cluster whole and fencing ready?
 
+background() { # background TOOL ARGS...: start it, or start it again with new settings
+  local pid=$STATE/$1.pid
+  stop_tool "$1"
+  setsid "$STATE/tools/$1" "${@:2}" >>"$STATE/logs/$1.log" 2>&1 </dev/null &
+  echo $! >"$pid"
+}
+stop_tool() {
+  local pid
+  pid=$(cat "$STATE/$1.pid" 2>/dev/null) || return 0
+  # After a restart of this computer, another program can have that number.
+  while [[ $(ps -o comm= -p "$pid") == "$1" ]]; do kill "$pid"; sleep 0.2; done
+  rm -f "$STATE/$1.pid"
+}
+ask() { "$STATE/tools/promtool" query instant http://127.0.0.1:9090 "$1"; } # ask Prometheus
+no_alerts() { local now; now=$(ask 'ALERTS{alertstate="firing"}') && [[ -z $now ]]; }
+alerts() { "$STATE/tools/amtool" --alertmanager.url=http://127.0.0.1:9093 "$@"; }
+
+cmd_monitor() { # Start Prometheus and Alertmanager on this computer, to watch the servers
+  local dir=$STATE/monitoring file text
+  umask 077
+  mkdir -p "$dir"
+  cp "$STATE/ca.crt" "$dir/ca.pem" # the exporter wants this ending
+  for file in prometheus alerts alertmanager sql_exporter; do
+    text=$(cat "$ROOT/monitoring/$file.yml")
+    text=${text//MANAGEMENT_NET/$MANAGEMENT_NET}
+    text=${text//PASSWORD/$(secret reader)}
+    printf '%s\n' "${text//STATE/$STATE}" >"$dir/$file.yml"
+  done
+  background sql_exporter -config.file "$dir/sql_exporter.yml" -config.target-label server -web.listen-address 127.0.0.1:9399
+  background alertmanager --config.file "$dir/alertmanager.yml" --storage.path "$dir/alertmanager" \
+    --web.listen-address 127.0.0.1:9093 --cluster.listen-address ""
+  background prometheus --config.file "$dir/prometheus.yml" --storage.tsdb.path "$dir/prometheus" --web.listen-address 127.0.0.1:9090
+  wait_until 90 "Prometheus to hear from all three servers" ask_all
+}
+ask_all() { [[ -n $(ask 'count(up{server!=""} == 1) == 9 and count(ha_cluster_pacemaker_stonith_enabled) == 3') ]]; }
+
+cmd_alerts() { alerts alert query --output extended; } # Show the active alerts
+
 primary() { on "$1" sudo crm_resource --resource orders-clone --locate 2>/dev/null | sed -nE 's/.*running on: (sql[0-9]) (Promoted|Master).*/\1/p'; }
 
 cmd_patch() { # Install every update except SQL Server's own, one server at a time and the primary last
-  local node old
+  local node old silence
   old=$(primary sql1)
   [[ -n $old ]] || die "the cluster has no primary"
   for node in ${NODES/$old/} "$old"; do
     say "Updating $node"
-    play patch --limit "$node" "$@" || die "stopped at $node; the servers after it were not updated"
+    # The server restarts, so its alerts mean nothing for now. Alerts about the whole cluster still go out.
+    silence=$(alerts silence add --author lab --comment "Updating $node" --duration 1h "server=$node") ||
+      die "Alertmanager doesn't answer; run ./lab monitor first"
+    play patch --limit "$node" "$@" || { alerts silence expire "$silence"; die "stopped at $node; the servers after it were not updated"; }
+    alerts silence expire "$silence"
   done
 }
 
@@ -180,6 +235,7 @@ cmd_break() { # Run tests: move, crash, copying, kill, freeze, unplug, no-fence,
   source "$ROOT/tests/break.sh"
   local name
   for name in "$@"; do declare -F "break_${name//-/_}" >/dev/null || die "unknown test: $name"; done
+  ask 'vector(1)' >/dev/null || die "Prometheus doesn't answer; run ./lab monitor first"
   for name in "$@"; do run_break "$name"; done
 }
 
@@ -215,7 +271,8 @@ cmd_down() { # Delete the servers and their data (needs --yes)
     virsh net-destroy "$net" >/dev/null 2>&1 || true
     virsh net-undefine "$net" >/dev/null 2>&1 || true
   done
-  rm -f "${STATE:?}/known_hosts"
+  for node in prometheus alertmanager sql_exporter; do stop_tool "$node"; done
+  rm -rf "${STATE:?}/known_hosts" "${STATE:?}/monitoring"
 }
 
 cmd_check() { # Lint everything, and test the code that judges the results
@@ -225,10 +282,13 @@ cmd_check() { # Lint everything, and test the code that judges the results
   yamllint --strict .
   (cd ansible && ansible-lint --offline -q && ansible-playbook site.yml verify.yml scan.yml patch.yml --syntax-check >/dev/null)
   python tests/judge.py --self-test
+  "$STATE/tools/promtool" test rules monitoring/alerts_test.yml
+  "$STATE/tools/promtool" check config --syntax-only monitoring/prometheus.yml
+  "$STATE/tools/amtool" check-config monitoring/alertmanager.yml
 }
 
 cmd_all() { # Set up, build, scan and run every test
-  cmd_setup; cmd_up; cmd_provision; cmd_verify; cmd_scan
+  cmd_setup; cmd_up; cmd_provision; cmd_verify; cmd_scan; cmd_monitor
   # Without fencing the lab may not recover, so that test comes last.
   cmd_break move crash copying kill freeze unplug no-fence bad-update update unsafe
 }

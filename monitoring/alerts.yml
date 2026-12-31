@@ -1,0 +1,96 @@
+---
+groups:
+  - name: orders
+    rules:
+      # The primary's own copy counts as one. Without a primary, or without any answer, the count is 0.
+      - alert: NoWrites
+        expr: (count(sql_copy_in_sync == 1 and on (server) sql_primary == 1) or vector(0)) < 2
+        for: 20s
+        labels: {severity: critical}
+        annotations:
+          summary: No orders can be saved
+          action: >-
+            Run "pcs status --full". Is there a primary, is a server waiting to be fenced, and can the servers reach
+            each other on port 5022?
+
+      - alert: TwoPrimaries
+        # Looks back a minute, because it matters even if it's already over.
+        expr: max_over_time(sum(sql_primary)[1m:2s]) > 1
+        labels: {severity: critical}
+        annotations:
+          summary: Two servers say that they are the primary
+          action: >-
+            Confirmed orders may be getting lost. Switch off the server that Pacemaker didn't choose, then find out why it wasn't fenced.
+
+      - alert: FencingOff
+        expr: min(ha_cluster_pacemaker_stonith_enabled) == 0
+        labels: {severity: critical}
+        annotations:
+          summary: Fencing is switched off, so nothing prevents two primaries
+          action: Run "pcs property set fencing-enabled=true".
+
+      # A server that has gone silent stays "unclean" until fencing has worked.
+      - alert: FencingFailed
+        expr: max by (server) (label_replace(ha_cluster_pacemaker_nodes{status="unclean"}, "server", "$1", "node", "(.+)")) == 1
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Pacemaker can't confirm that {{ $labels.server }} is off, and no other server may take over until it can"
+          action: "Check that {{ $labels.server }} really is off. Only then run \"pcs stonith confirm {{ $labels.server }}\"."
+
+      - alert: ServerDown
+        expr: up{job="server"} == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.server }} doesn't answer"
+          action: Another server should have taken over. If this one was fenced, it starts again by itself.
+
+      # Restarts for updates are silenced by ./lab patch, so this one was a surprise.
+      - alert: ServerRestarted
+        expr: node_time_seconds - node_boot_time_seconds < 60
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.server }} has just started, and it wasn't for an update"
+          action: Run "pcs stonith history" to see whether it was fenced, and why in Pacemaker's log on the other servers.
+
+      - alert: SqlServerDown
+        expr: up{job="sql", server!=""} == 0 and on (server) up{job="server"} == 1
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "SQL Server doesn't answer on {{ $labels.server }}, but the server does"
+          action: Run "systemctl status mssql-server" there and read /var/opt/mssql/log/errorlog.
+
+      - alert: SqlServerRestarted
+        expr: sql_uptime_seconds < 60 and on (server) (node_time_seconds - node_boot_time_seconds) > 300
+        labels: {severity: warning}
+        annotations:
+          summary: "SQL Server started again on {{ $labels.server }}, although the server itself didn't"
+          action: Look for the crash in "journalctl -u mssql-server" and /var/opt/mssql/log.
+
+      - alert: PacemakerDown
+        expr: up{job="server"} == 1 unless on (server) ha_cluster_pacemaker_stonith_enabled
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Pacemaker doesn't answer on {{ $labels.server }}"
+          action: Run "systemctl status corosync pacemaker" there.
+
+      # A server that was fenced needs a few minutes to start, join the cluster and catch up.
+      - alert: CopyOutOfSync
+        expr: >-
+          max by (server) (label_replace(sql_copy_in_sync == 0 and on (server) sql_primary == 1, "server", "$1", "copy", "(.+)"))
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "The copy on {{ $labels.server }} isn't in sync"
+          action: If the other secondary fails too, no order can be saved. Look for this copy in "./lab logs".
+
+      - alert: DiskFilling
+        expr: max by (server) (100 - 100 * node_filesystem_avail_bytes{fstype="xfs"} / node_filesystem_size_bytes) > 85
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "A disk on {{ $labels.server }} is {{ $value | printf \"%.0f\" }}% full"
+          action: Find what is growing with "df -h" and "du -xh /var". SQL Server stops when its log can't grow.

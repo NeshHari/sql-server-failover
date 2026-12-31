@@ -1,0 +1,26 @@
+---
+# ./lab monitor fills in the names in capitals.
+global: {scrape_interval: 5s, scrape_timeout: 4s, evaluation_interval: 5s}
+rule_files: [alerts.yml]
+alerting:
+  alertmanagers:
+    - static_configs: [{targets: ["127.0.0.1:9093"]}]
+scrape_configs:
+  # On each server: its disks, memory and uptime.
+  - job_name: server
+    static_configs:
+      - {targets: ["MANAGEMENT_NET.11:9100"], labels: {server: sql1}}
+      - {targets: ["MANAGEMENT_NET.12:9100"], labels: {server: sql2}}
+      - {targets: ["MANAGEMENT_NET.13:9100"], labels: {server: sql3}}
+  # On each server: what Pacemaker and corosync say.
+  - job_name: cluster
+    static_configs:
+      - {targets: ["MANAGEMENT_NET.11:9664"], labels: {server: sql1}}
+      - {targets: ["MANAGEMENT_NET.12:9664"], labels: {server: sql2}}
+      - {targets: ["MANAGEMENT_NET.13:9664"], labels: {server: sql3}}
+  # This one runs beside Prometheus and asks all three SQL Servers at the same moment. Without fencing, two of
+  # them can be the primary for only a few seconds, so it asks more often.
+  - job_name: sql
+    scrape_interval: 2s
+    scrape_timeout: 2s
+    static_configs: [{targets: ["127.0.0.1:9399"]}]

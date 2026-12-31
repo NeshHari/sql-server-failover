@@ -1,0 +1,33 @@
+---
+# ./lab monitor fills in the names in capitals.
+global: {scrape_timeout: 4s, scrape_timeout_offset: 500ms, max_connections: 1, max_idle_connections: 1}
+jobs:
+  - job_name: sql
+    collectors: [copies]
+    static_configs:
+      - targets:
+          sql1: sqlserver://observer:PASSWORD@MANAGEMENT_NET.11:1433?encrypt=true&certificate=STATE/monitoring/ca.pem&hostNameInCertificate=orders.lab.test
+          sql2: sqlserver://observer:PASSWORD@MANAGEMENT_NET.12:1433?encrypt=true&certificate=STATE/monitoring/ca.pem&hostNameInCertificate=orders.lab.test
+          sql3: sqlserver://observer:PASSWORD@MANAGEMENT_NET.13:1433?encrypt=true&certificate=STATE/monitoring/ca.pem&hostNameInCertificate=orders.lab.test
+collectors:
+  - collector_name: copies
+    metrics:
+      - metric_name: sql_primary
+        type: gauge
+        help: Whether this server says that it is the primary.
+        values: [is_primary]
+        query: select iif(role = 1, 1, 0) as is_primary from sys.dm_hadr_availability_replica_states where is_local = 1
+      - metric_name: sql_copy_in_sync
+        type: gauge
+        help: What this server says about each copy. Only the primary knows about all three.
+        key_labels: [copy]
+        values: [in_sync]
+        query: |
+          select r.replica_server_name as copy, iif(d.synchronization_state = 2 and d.is_suspended = 0, 1, 0) as in_sync
+          from sys.dm_hadr_availability_replica_states s join sys.availability_replicas r on r.replica_id = s.replica_id
+            left join sys.dm_hadr_database_replica_states d on d.replica_id = s.replica_id
+      - metric_name: sql_uptime_seconds
+        type: gauge
+        help: How long SQL Server has been running.
+        values: [uptime]
+        query: select (ms_ticks - sqlserver_start_time_ms_ticks) / 1000 as uptime from sys.dm_os_sys_info

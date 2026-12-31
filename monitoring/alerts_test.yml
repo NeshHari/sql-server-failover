@@ -1,0 +1,99 @@
+---
+# Checks the rules without a cluster, above all the ones that no failure test sets off. Run by ./lab check.
+rule_files: [alerts.yml]
+evaluation_interval: 5s
+tests:
+  # Everything works: no alert.
+  - interval: 5s
+    input_series:
+      - {series: 'up{job="server", server="sql1"}', values: 1x240}
+      - {series: 'up{job="server", server="sql2"}', values: 1x240}
+      - {series: 'up{job="sql", server="sql1"}', values: 1x240}
+      - {series: 'up{job="sql", server="sql2"}', values: 1x240}
+      - {series: 'sql_primary{server="sql1"}', values: 1x240}
+      - {series: 'sql_primary{server="sql2"}', values: 0x240}
+      - {series: 'sql_copy_in_sync{server="sql1", copy="sql1"}', values: 1x240}
+      - {series: 'sql_copy_in_sync{server="sql1", copy="sql2"}', values: 1x240}
+      - {series: 'ha_cluster_pacemaker_stonith_enabled{server="sql1"}', values: 1x240}
+      - {series: 'ha_cluster_pacemaker_stonith_enabled{server="sql2"}', values: 1x240}
+    promql_expr_test:
+      - {expr: ALERTS, eval_time: 20m, exp_samples: []}
+
+  # A copy that never follows the new primary, while the other one keeps the database working.
+  - interval: 5s
+    input_series:
+      - {series: 'sql_primary{server="sql2"}', values: 1x240}
+      - {series: 'sql_copy_in_sync{server="sql2", copy="sql1"}', values: 1x240}
+      - {series: 'sql_copy_in_sync{server="sql2", copy="sql2"}', values: 1x240}
+      - {series: 'sql_copy_in_sync{server="sql2", copy="sql3"}', values: 1x12 0x228}
+      # What sql3 says about itself doesn't count.
+      - {series: 'sql_copy_in_sync{server="sql3", copy="sql3"}', values: 1x240}
+    promql_expr_test:
+      - {expr: 'ALERTS{alertstate="firing"}', eval_time: 5m, exp_samples: []}
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 7m
+        exp_samples: [{labels: 'ALERTS{alertname="CopyOutOfSync", alertstate="firing", server="sql3", severity="warning"}', value: 1}]
+
+  # Two servers are the primary for a few seconds. When the role only moves, there's no alert.
+  - interval: 2s
+    input_series:
+      - {series: 'sql_primary{server="sql1"}', values: 1x30 0x30 1x2 0x60}
+      - {series: 'sql_primary{server="sql2"}', values: 0x31 1x91}
+    promql_expr_test:
+      - {expr: 'ALERTS{alertname="TwoPrimaries"}', eval_time: 1m50s, exp_samples: []}
+      - expr: ALERTS{alertname="TwoPrimaries"}
+        eval_time: 2m20s
+        exp_samples: [{labels: 'ALERTS{alertname="TwoPrimaries", alertstate="firing", severity="critical"}', value: 1}]
+      - {expr: 'ALERTS{alertname="TwoPrimaries"}', eval_time: 3m30s, exp_samples: []}
+
+  # Pacemaker stops on one server, and a disk fills on the other.
+  - interval: 5s
+    input_series:
+      - {series: 'up{job="server", server="sql1"}', values: 1x240}
+      - {series: 'up{job="server", server="sql2"}', values: 1x240}
+      - {series: 'ha_cluster_pacemaker_stonith_enabled{server="sql1"}', values: 1x12 stale}
+      - {series: 'ha_cluster_pacemaker_stonith_enabled{server="sql2"}', values: 1x240}
+      - {series: 'node_filesystem_size_bytes{server="sql1", mountpoint="/var", fstype="xfs"}', values: 1000x240}
+      - {series: 'node_filesystem_avail_bytes{server="sql1", mountpoint="/var", fstype="xfs"}', values: 600x240}
+      - {series: 'node_filesystem_size_bytes{server="sql2", mountpoint="/var", fstype="xfs"}', values: 1000x240}
+      - {series: 'node_filesystem_avail_bytes{server="sql2", mountpoint="/var", fstype="xfs"}', values: 200-1x240}
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing", alertname!="NoWrites"}
+        eval_time: 15m
+        exp_samples:
+          - {labels: 'ALERTS{alertname="PacemakerDown", alertstate="firing", job="server", server="sql1", severity="warning"}', value: 1}
+          - {labels: 'ALERTS{alertname="DiskFilling", alertstate="firing", server="sql2", severity="warning"}', value: 1}
+
+  # SQL Server is gone, but its server answers.
+  - interval: 5s
+    input_series:
+      - {series: 'up{job="server", server="sql1"}', values: 1x240}
+      - {series: 'up{job="sql", server="sql1"}', values: 1x12 0x228}
+      - {series: 'ha_cluster_pacemaker_stonith_enabled{server="sql1"}', values: 1x240}
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing", alertname!="NoWrites"}
+        eval_time: 5m
+        exp_samples: [{labels: 'ALERTS{alertname="SqlServerDown", alertstate="firing", job="sql", server="sql1", severity="warning"}', value: 1}]
+
+  # The exporter for SQL Server is gone, so nobody knows whether orders can be saved. That must not look healthy.
+  - interval: 5s
+    input_series:
+      - {series: 'up{job="server", server="sql1"}', values: 1x240}
+      - {series: 'ha_cluster_pacemaker_stonith_enabled{server="sql1"}', values: 1x240}
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 5m
+        exp_samples: [{labels: 'ALERTS{alertname="NoWrites", alertstate="firing", severity="critical"}', value: 1}]
+
+  # SQL Server starts again: first together with its server, later without it.
+  - interval: 5s
+    input_series:
+      - {series: 'sql_uptime_seconds{server="sql1"}', values: 10+5x119 1+5x100}
+      - {series: 'node_boot_time_seconds{server="sql1"}', values: 1000x240}
+      - {series: 'node_time_seconds{server="sql1"}', values: 1040+5x240}
+    promql_expr_test:
+      - {expr: 'ALERTS{alertname="SqlServerRestarted"}', eval_time: 1m, exp_samples: []}
+      - expr: ALERTS{alertname="SqlServerRestarted"}
+        eval_time: 10m30s
+        exp_samples: [{labels: 'ALERTS{alertname="SqlServerRestarted", alertstate="firing", server="sql1", severity="warning"}', value: 1}]
+      - {expr: 'ALERTS{alertname="SqlServerRestarted"}', eval_time: 15m, exp_samples: []}

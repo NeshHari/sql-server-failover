@@ -1,0 +1,7 @@
+# What ./lab setup downloads for monitoring. The projects publish these SHA-256 values themselves,
+# except the last one, which is GitHub's own.
+9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427 https://github.com/prometheus/prometheus/releases/download/v3.17.0/prometheus-3.17.0.linux-amd64.tar.gz
+626bb9ae4486e14044705a6d6a0394f2ad8e3bf40df918f18f15b3d3775aa069 https://github.com/prometheus/alertmanager/releases/download/v0.35.1/alertmanager-0.35.1.linux-amd64.tar.gz
+5c00c5234f1ee45900b25539a5a0ab82146a098c15c16a4ec3bc855b597a6477 https://github.com/prometheus/node_exporter/releases/download/v1.13.1/node_exporter-1.13.1.linux-amd64.tar.gz
+61a870f1269650e0419233c26ad5de632bce96ade47afb7614c5cb1b143c6611 https://github.com/burningalchemist/sql_exporter/releases/download/0.25.1/sql_exporter-0.25.1.linux-amd64.tar.gz
+2e41e086410b9724d05c74b9acbc2723697b8340552fa1a815661fcf4315487a https://github.com/ClusterLabs/ha_cluster_exporter/releases/download/1.4.3/ha_cluster_exporter-amd64.gz
