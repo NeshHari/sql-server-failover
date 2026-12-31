@@ -1,0 +1,7 @@
+---
+extends: default
+rules:
+  line-length: {max: 160}
+  braces: {max-spaces-inside: 1}
+  comments: {min-spaces-from-content: 1}
+  truthy: {check-keys: false}

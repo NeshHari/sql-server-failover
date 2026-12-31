@@ -1,0 +1,13 @@
+-- "external" hands every decision about who is the primary to Pacemaker.
+-- A write counts only once a second server has it too. Pacemaker's agent keeps that setting at 1.
+if not exists (select 1 from sys.availability_groups where name = 'orders_group') begin
+  create availability group orders_group
+    with (cluster_type = external, db_failover = on, required_synchronized_secondaries_to_commit = 1)
+    for replica on
+{% for host in groups['all'] %}
+      N'{{ host }}' with (endpoint_url = N'tcp://{{ hostvars[host].data_ip }}:5022', availability_mode = synchronous_commit,
+        failover_mode = external, seeding_mode = automatic){{ ',' if not loop.last else ';' }}
+{% endfor %}
+  alter availability group orders_group grant create any database;
+  print 'created group';
+end

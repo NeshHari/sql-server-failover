@@ -1,0 +1,7 @@
+ansible==15.1.0
+ansible-lint
+python-tds==1.17.1
+pyopenssl
+shellcheck-py==0.12.0.1
+virtualbmc==3.4.0
+yamllint

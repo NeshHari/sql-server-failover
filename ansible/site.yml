@@ -1,0 +1,258 @@
+---
+- name: Prepare and harden the servers
+  hosts: all
+  any_errors_fatal: true
+  gather_facts: false
+  tags: harden
+  tasks:
+    - name: Wait for the first start to finish
+      ansible.builtin.command: cloud-init status --wait
+      register: site_first_start
+      changed_when: false
+      # 2 means that it finished with a warning.
+      failed_when: site_first_start.rc not in [0, 2, 127]
+
+    - name: Read what this server is
+      ansible.builtin.setup:
+
+    # CIS wants these on disks of their own, so that a full log can't stop the rest.
+    - name: Give /var, the logs and /home disks of their own
+      ansible.builtin.script:
+        cmd: split-disk.sh
+        creates: /etc/split-disk-done
+
+    - name: Start with the new disks
+      ansible.builtin.reboot:
+      when: ansible_facts['mounts'] | selectattr('mount', 'equalto', '/var') | length == 0
+
+    - name: Put every server's name on the data network
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        block: |
+          {% for host in groups['all'] %}
+          {{ hostvars[host].data_ip }} {{ host }}
+          {% endfor %}
+
+    - name: Install what hardening needs
+      ansible.builtin.dnf:
+        name: [aide, chrony, firewalld, openscap-scanner, openscap-utils, python3-firewall, scap-security-guide, tar]
+        install_weak_deps: false
+
+    - name: Let only the lab's own account log in over SSH
+      ansible.builtin.copy:
+        content: "AllowUsers {{ ansible_user }}\n"
+        dest: /etc/ssh/sshd_config.d/10-lab.conf
+        mode: "0600"
+        validate: /usr/sbin/sshd -t -f %s
+
+    - name: Start the firewall
+      ansible.builtin.systemd_service:
+        name: firewalld
+        state: started
+        enabled: true
+
+    - name: Copy the list of rules to leave alone
+      ansible.builtin.copy:
+        src: ../hardening/exceptions.txt
+        dest: /root/exceptions.txt
+        mode: "0600"
+
+    # The guide's own fixes, for every rule that fails and isn't on that list.
+    - name: Harden for CIS Level 2
+      ansible.builtin.script:
+        cmd: harden.sh
+        creates: /root/hardened
+      register: site_harden
+
+    - name: Restart after hardening
+      ansible.builtin.reboot:
+      when: site_harden is changed # noqa: no-handler
+
+- name: Install SQL Server
+  hosts: all
+  any_errors_fatal: true
+  tasks:
+    # SQL Server takes its own name from this at its first start. Without it, all three were called "localhost",
+    # and none of them could find itself in the availability group.
+    - name: Give the server its name
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+        use: systemd
+
+    - name: Add Microsoft's package sources
+      tags: packages
+      ansible.builtin.yum_repository:
+        name: "{{ item.name }}"
+        description: "{{ item.name }}"
+        baseurl: "https://packages.microsoft.com/rhel/10/{{ item.path }}/"
+        gpgkey: https://packages.microsoft.com/rhel/10/prod/repodata/repomd.xml.key
+        gpgcheck: true
+      loop:
+        - {name: mssql-server, path: mssql-server-2025}
+        - {name: microsoft-prod, path: prod}
+
+    # The second package makes SELinux confine SQL Server too.
+    - name: Install SQL Server
+      tags: packages
+      ansible.builtin.dnf:
+        name:
+          - "mssql-server-{{ sql_version }}"
+          - "mssql-server-selinux-{{ sql_version }}"
+          - mssql-tools18
+        install_weak_deps: false
+      environment: {ACCEPT_EULA: "Y"}
+
+    # Microsoft's free edition for development and testing. It isn't licensed for production.
+    # SQL Server 2025 sometimes crashes in its very first seconds on a busy computer. So this takes one server
+    # at a time and tries again, always from nothing. The last command marks the server as done, so a finished
+    # one is never emptied.
+    - name: Choose the edition and set the first password
+      ansible.builtin.shell: |
+        set -e
+        systemctl stop mssql-server
+        systemctl reset-failed mssql-server || true
+        find /var/opt/mssql -mindepth 1 -delete
+        /opt/mssql/bin/mssql-conf --noprompt setup accept-eula
+        touch /root/sql-ready
+      args: {creates: /root/sql-ready}
+      throttle: 1
+      register: site_setup
+      retries: 10
+      delay: 10
+      until: site_setup.rc | default(0) == 0
+      environment:
+        MSSQL_PID: EnterpriseDeveloper
+        MSSQL_SA_PASSWORD: "{{ lookup('ansible.builtin.file', secrets ~ '/sa') }}"
+
+    # Microsoft's package gives the account a login shell, and CIS doesn't want that. The service runs without it.
+    - name: Take the login shell away from SQL Server's account
+      ansible.builtin.user:
+        name: mssql
+        shell: /sbin/nologin
+
+    - name: Give SQL Server its certificates
+      ansible.builtin.copy:
+        src: "{{ state }}/{{ item }}"
+        dest: "/var/opt/mssql/{{ item }}"
+        owner: mssql
+        group: mssql
+        mode: "0400"
+      loop: [server.crt, server.key, endpoint.pfx]
+      notify: Restart SQL Server
+
+    - name: Accept only encrypted connections, and allow copies of a database
+      ansible.builtin.template:
+        src: mssql.conf.j2
+        dest: /var/opt/mssql/mssql.conf
+        owner: mssql
+        group: mssql
+        mode: "0600"
+      notify: Restart SQL Server
+
+    # Only the three servers, and the test client on the host, may connect.
+    - name: Open the firewall to them
+      ansible.posix.firewalld:
+        rich_rule: rule family="ipv4" source address="{{ item.0 }}" {{ item.1 }} accept
+        permanent: true
+        immediate: true
+        state: enabled
+      loop: "{{ (site_servers | product(site_between_servers)) | list + (site_client | product(site_between_servers[:1])) | list }}"
+      vars:
+        site_servers: "{{ groups['all'] | map('extract', hostvars, 'number') | map('regex_replace', '^', data_net ~ '.1') | list }}"
+        site_client: ["{{ data_net }}.1", "{{ management_net }}.1"]
+        site_between_servers:
+          - port port="1433" protocol="tcp"
+          - port port="5022" protocol="tcp"
+          - service name="high-availability"
+
+  handlers:
+    - name: Restart SQL Server
+      ansible.builtin.systemd_service:
+        name: mssql-server
+        state: restarted
+        enabled: true
+      throttle: 1
+
+- name: Copy the database to all three servers
+  hosts: all
+  any_errors_fatal: true
+  tasks:
+    - name: Create the logins and the encrypted endpoint
+      ansible.builtin.include_tasks: sql.yml
+      vars: {sql_file: replica.sql}
+
+    - name: Create the availability group on the first server
+      ansible.builtin.include_tasks: sql.yml
+      vars: {sql_file: group.sql}
+      when: inventory_hostname == 'sql1'
+
+    - name: Join it from the others, and give the agent its rights on all three
+      ansible.builtin.include_tasks: sql.yml
+      vars: {sql_file: join.sql}
+
+    - name: Create the database on the first server, which copies it to the others
+      ansible.builtin.include_tasks: sql.yml
+      vars: {sql_file: database.sql}
+      when: inventory_hostname == 'sql1'
+
+- name: Build the cluster
+  hosts: all
+  any_errors_fatal: true
+  tasks:
+    # The agents find their programs with "which", but their packages don't depend on it.
+    - name: Install Pacemaker, the fence agent and Microsoft's agent for availability groups
+      tags: packages
+      ansible.builtin.dnf:
+        name: [pacemaker, pcs, fence-agents-ipmilan, resource-agents, which, "mssql-server-ha-{{ sql_version }}"]
+        enablerepo: highavailability
+        install_weak_deps: false
+
+    # Two lines: the login, then its password. Only root may read it.
+    - name: Give the agent its login
+      ansible.builtin.copy:
+        content: "agent\n{{ lookup('ansible.builtin.file', secrets ~ '/cluster') }}\n"
+        dest: /var/opt/mssql/secrets/passwd
+        owner: root
+        group: root
+        mode: "0400"
+
+    - name: Set the password that the servers use to add each other
+      ansible.builtin.user:
+        name: hacluster
+        password: "{{ lookup('ansible.builtin.file', secrets ~ '/hacluster') | password_hash('sha512', 'sqlserverlab') }}"
+
+    # pcsd starts ten workers otherwise, which keeps a small server busy for minutes.
+    - name: Limit pcsd to two workers
+      ansible.builtin.lineinfile:
+        path: /etc/sysconfig/pcsd
+        regexp: ^PCSD_WORKER_COUNT=
+        line: PCSD_WORKER_COUNT=2
+
+    - name: Start pcsd
+      ansible.builtin.systemd_service:
+        name: pcsd
+        state: started
+        enabled: true
+      # Its first start makes a certificate, which can take longer than systemd waits.
+      register: site_pcsd
+      retries: 3
+      until: site_pcsd is succeeded
+
+    - name: Write the steps that build the cluster
+      ansible.builtin.template:
+        src: cluster.sh.j2
+        dest: /root/cluster.sh
+        mode: "0700"
+      when: inventory_hostname == 'sql1'
+
+    - name: Build the cluster
+      ansible.builtin.command:
+        cmd: /root/cluster.sh
+        creates: /etc/corosync/corosync.conf
+      when: inventory_hostname == 'sql1'
+
+    # From now on they recognise each other by a token, so nobody needs to be able to log in with it.
+    - name: Lock the password that the servers used to add each other
+      ansible.builtin.user:
+        name: hacluster
+        password_lock: true

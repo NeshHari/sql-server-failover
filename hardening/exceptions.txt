@@ -1,0 +1,24 @@
+# CIS Level 2 rules that the lab leaves alone, and why. A scan still counts each of them as failed.
+
+# Ansible logs in with a key and has no password to type.
+sudo_remove_nopasswd
+sudo_remove_no_authenticate
+sudo_require_reauthentication
+
+# Protects the boot menu at the console. Here only the host reaches the consoles, and it owns the disks too.
+grub2_password
+
+# Wants root to have a password, for repairs at the console. Here root has none and can't log in at all.
+ensure_root_password_configured
+
+# Switches the server off when its audit log is full. All three fill at the same pace, so the whole
+# cluster could stop at once.
+auditd_data_disk_full_action
+auditd_data_disk_error_action
+auditd_data_retention_admin_space_left_action
+
+# Needs a central log server, which the lab doesn't have.
+service_systemd-journal-upload_enabled
+
+# Looks for Red Hat's own signing key. Rocky Linux signs its packages with another one.
+ensure_redhat_gpgkey_installed

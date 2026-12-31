@@ -1,0 +1,20 @@
+---
+- name: Score every server against CIS Level 2
+  hosts: all
+  gather_facts: false
+  tasks:
+    # The complete profile, so the rules in hardening/exceptions.txt count as failed.
+    - name: Scan
+      ansible.builtin.command: >-
+        oscap xccdf eval --profile cis --results /root/scan.xml --report /root/scan.html
+        /usr/share/xml/scap/ssg/content/ssg-rl10-ds.xml
+      register: scan_result
+      changed_when: false
+      failed_when: scan_result.rc not in [0, 2]
+
+    - name: Fetch the results
+      ansible.builtin.fetch:
+        src: "/root/{{ item }}"
+        dest: "{{ state }}/scans/{{ inventory_hostname }}.{{ item }}"
+        flat: true
+      loop: [before.xml, scan.xml, scan.html]

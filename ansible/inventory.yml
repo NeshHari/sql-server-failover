@@ -1,0 +1,20 @@
+---
+all:
+  hosts:
+    sql1: {number: 1}
+    sql2: {number: 2}
+    sql3: {number: 3}
+  vars:
+    state: "{{ lookup('ansible.builtin.env', 'LAB_STATE') }}"
+    data_net: "{{ lookup('ansible.builtin.env', 'DATA_NET') }}"
+    management_net: "{{ lookup('ansible.builtin.env', 'MANAGEMENT_NET') }}"
+    shared_ip: "{{ lookup('ansible.builtin.env', 'SHARED_IP') }}"
+    sql_memory: "{{ lookup('ansible.builtin.env', 'SQL_MEMORY') }}"
+    sql_version: "{{ lookup('ansible.builtin.env', 'SQL_VERSION') }}"
+    secrets: "{{ state }}/secrets"
+    data_ip: "{{ data_net }}.1{{ number }}"
+    ansible_host: "{{ management_net }}.1{{ number }}"
+    ansible_user: lab
+    ansible_become: true
+    ansible_ssh_private_key_file: "{{ state }}/ssh-key"
+    ansible_ssh_common_args: "-o UserKnownHostsFile={{ state }}/known_hosts -o StrictHostKeyChecking=accept-new"

@@ -1,0 +1,52 @@
+---
+- name: Check every server
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: SELinux is enforcing, and confines SQL Server too
+      ansible.builtin.shell: getenforce; ps -o label= -C sqlservr
+      register: verify_selinux
+      changed_when: false
+      failed_when: "'Enforcing' not in verify_selinux.stdout or 'mssql_server_t' not in verify_selinux.stdout or 'unconfined' in verify_selinux.stdout"
+
+    - name: SQL Server is set to require encryption
+      ansible.builtin.command: grep -x 'forceencryption = 1' /var/opt/mssql/mssql.conf
+      changed_when: false
+
+- name: Check the cluster
+  hosts: sql1
+  gather_facts: false
+  tasks:
+    # Ask the primary itself. It knows whether each copy has everything.
+    - name: One server is the primary, and all three copies are in sync
+      ansible.builtin.command: "{{ state }}/venv/bin/python ../tests/watch.py --state {{ state }} --check"
+      delegate_to: localhost
+      become: false
+      register: verify_copies
+      changed_when: false
+      retries: 60
+      delay: 3
+      until: verify_copies.rc == 0
+
+    - name: All three servers are online in the cluster
+      ansible.builtin.command: pcs status --full
+      register: verify_status
+      changed_when: false
+      retries: 40
+      delay: 3
+      until: >-
+        verify_status.stdout is search('Online: \[.*sql1.*sql2.*sql3.*\]') or
+        verify_status.stdout | regex_findall('Node sql[123] \([0-9]+\): online') | length == 3
+
+    - name: Fencing is switched on
+      ansible.builtin.command: pcs property config --all
+      register: verify_fencing
+      changed_when: false
+      failed_when: verify_fencing.stdout is not search('fencing-enabled[=:] ?true')
+
+    # Asked from another server, because no server may run its own fence device.
+    - name: Every server's power control answers
+      ansible.builtin.command: "stonith_admin --query fence-{{ item }}"
+      delegate_to: "{{ groups['all'] | difference([item]) | first }}"
+      loop: "{{ groups['all'] }}"
+      changed_when: false

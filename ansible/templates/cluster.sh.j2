@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Builds the cluster once, from the first server. Written by Ansible.
+set -euo pipefail
+
+pcs host auth -u hacluster -p '{{ lookup('ansible.builtin.file', secrets ~ '/hacluster') }}'{% for host in groups['all'] %} {{ host }} addr={{ hostvars[host].data_ip }}{% endfor %}
+
+pcs cluster setup orders{% for host in groups['all'] %} {{ host }} addr={{ hostvars[host].data_ip }}{% endfor %}
+
+pcs --request-timeout=300 cluster start --all --wait=300
+# A server that was fenced comes back and joins by itself.
+pcs cluster enable --all
+
+# How to cut each server's power. "reboot" switches it off, checks that it is off, then switches it on.
+# A server never runs its own fence device, because it can't be trusted to shoot itself.
+{% for host in groups['all'] %}
+pcs stonith create fence-{{ host }} fence_ipmilan ip={{ management_net }}.1 ipport=623{{ hostvars[host].number }} \
+  username=fence password='{{ lookup('ansible.builtin.file', secrets ~ '/fence') }}' lanplus=1 \
+  pcmk_host_list={{ host }} op monitor interval=30s
+pcs constraint location fence-{{ host }} avoids {{ host }}
+{% endfor %}
+
+# The three copies, of which Pacemaker promotes exactly one.
+pcs resource create orders ocf:mssql:ag ag_name=orders_group meta failure-timeout=30s promotable notify=true
+# The address that clients use lives where the primary is, and moves only after it.
+pcs resource create address ocf:heartbeat:IPaddr2 ip={{ shared_ip }} cidr_netmask=24 op monitor interval=10s
+pcs constraint colocation add address with Promoted orders-clone score=INFINITY
+pcs constraint order promote orders-clone 'then' start address

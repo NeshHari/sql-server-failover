@@ -1,0 +1,8 @@
+if not exists (select 1 from sys.availability_groups where name = 'orders_group') begin
+  alter availability group orders_group join with (cluster_type = external);
+  alter availability group orders_group grant create any database;
+  print 'created copy';
+end
+go
+-- The least that Pacemaker's agent needs, instead of making it an administrator.
+grant alter, control, view definition on availability group::orders_group to agent;

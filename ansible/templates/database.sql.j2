@@ -1,0 +1,19 @@
+if db_id('orders') is null begin
+  create database orders;
+  alter database orders set recovery full;
+  print 'created database';
+end
+go
+if not exists (select 1 from sys.availability_databases_cluster where database_name = 'orders') begin
+  -- A database needs one backup before it can be copied.
+  backup database orders to disk = '/var/opt/mssql/data/orders-first.bak' with init;
+  alter availability group orders_group add database orders;
+end
+go
+if db_id('orders') is not null and exists (select 1 from sys.dm_hadr_availability_replica_states where is_local = 1 and role_desc = 'PRIMARY')
+  exec orders.sys.sp_executesql N'
+    if object_id(''placed'') is null begin
+      create table placed (id varchar(60) primary key, at datetime2 not null default sysutcdatetime());
+      create user client for login client;
+      grant select, insert on placed to client;
+    end';

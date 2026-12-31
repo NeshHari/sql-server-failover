@@ -1,0 +1,30 @@
+-- Logins. Each has the same SID on every server, so the database's users still match after a failover.
+if suser_id('agent') is null begin
+  create login agent with password = '{{ lookup('ansible.builtin.file', secrets ~ '/cluster') }}', sid = 0x5A0000000000000000000000000000A1;
+  grant view server state to agent;
+  print 'created agent';
+end
+if suser_id('client') is null begin
+  create login client with password = '{{ lookup('ansible.builtin.file', secrets ~ '/writer') }}', sid = 0x5A0000000000000000000000000000A2;
+  print 'created client';
+end
+if suser_id('observer') is null begin
+  create login observer with password = '{{ lookup('ansible.builtin.file', secrets ~ '/reader') }}', sid = 0x5A0000000000000000000000000000A3;
+  grant view server state to observer;
+  print 'created observer';
+end
+
+-- The copies of the database talk to each other here, encrypted, and trust only this certificate.
+if not exists (select 1 from sys.symmetric_keys where name = '##MS_DatabaseMasterKey##')
+  create master key encryption by password = '{{ lookup('ansible.builtin.file', secrets ~ '/master-key') }}';
+if cert_id('endpoint') is null
+  create certificate endpoint from file = '/var/opt/mssql/endpoint.pfx'
+    with format = 'PFX', private key (decryption by password = '{{ lookup('ansible.builtin.file', secrets ~ '/endpoint') }}');
+if not exists (select 1 from sys.endpoints where name = 'copies') begin
+  create login peers from certificate endpoint;
+  create endpoint copies state = started
+    as tcp (listener_port = 5022, listener_ip = ({{ data_ip }}))
+    for database_mirroring (role = all, authentication = certificate endpoint, encryption = required algorithm aes);
+  grant connect on endpoint::copies to peers;
+  print 'created endpoint';
+end

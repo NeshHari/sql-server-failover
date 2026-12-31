@@ -1,0 +1,16 @@
+---
+# Runs one of the .sql files as sa. Every file can be run again without changing anything.
+- name: "Run {{ sql_file }}"
+  ansible.builtin.command:
+    cmd: /opt/mssql-tools18/bin/sqlcmd -S tcp:localhost -U sa -N -C -b -i /dev/stdin
+    stdin: "{{ lookup('ansible.builtin.template', sql_file ~ '.j2') }}"
+  environment:
+    SQLCMDPASSWORD: "{{ lookup('ansible.builtin.file', secrets ~ '/sa') }}"
+  register: sql_result
+  changed_when: "'created' in sql_result.stdout"
+  # SQL Server takes a moment to accept logins after a restart.
+  retries: 30
+  delay: 3
+  until: sql_result.rc == 0
+  # Only this one has passwords in it. Hiding the others would hide why they failed.
+  no_log: "{{ sql_file == 'replica.sql' }}"

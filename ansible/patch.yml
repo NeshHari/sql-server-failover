@@ -1,0 +1,169 @@
+---
+# Updates one server while the other two keep working. ./lab patch runs this for each server in turn, the
+# primary last, and stops at the first one that isn't healthy afterwards.
+- name: Update one server
+  hosts: all
+  vars:
+    patch_copies: "{{ state }}/venv/bin/python ../tests/watch.py --state {{ state }} --check"
+  tasks:
+    - name: Only one server is updated at a time
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: Updating several at once would leave too few copies. Use ./lab patch.
+
+    - name: All three copies are in sync before it starts
+      ansible.builtin.command: "{{ patch_copies }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      register: patch_before
+      retries: 60
+      delay: 5
+      until: patch_before.rc == 0
+
+    - name: There is room for the updates
+      ansible.builtin.assert:
+        that: (ansible_facts['mounts'] | selectattr('mount', 'equalto', item) | first).size_available > 1500000000
+        fail_msg: "{{ item }} has less than 1.5 GB left"
+      loop: [/, /var]
+
+    - name: Read what is installed now
+      ansible.builtin.package_facts:
+
+    - name: Remember the installed packages
+      ansible.builtin.set_fact:
+        patch_packages: "{{ ansible_facts['packages'] }}"
+
+    - name: Remember where the history of its updates ends
+      ansible.builtin.command: dnf --quiet history list last
+      register: patch_history
+      changed_when: false
+
+    - name: Remember which kernel it runs
+      ansible.builtin.command: uname -r
+      register: patch_kernel
+      changed_when: false
+
+    # If this is the primary, another server takes over first, and only then does this one stop.
+    - name: Move its work to the others
+      ansible.builtin.command: pcs node standby {{ inventory_hostname }} --wait=300
+      changed_when: true
+
+    - name: Update it, or put it back the way it was
+      block:
+        # A new version of SQL Server is a change of its own, so this leaves it alone.
+        - name: Install every update
+          ansible.builtin.dnf:
+            name: "*"
+            state: latest # noqa: package-latest
+            exclude: "mssql-server*"
+            update_cache: true
+          register: patch_update
+
+        - name: Restart into the new version
+          ansible.builtin.reboot:
+
+        - name: Let it work again
+          ansible.builtin.command: pcs node unstandby {{ inventory_hostname }} --wait=300
+          register: patch_unstandby
+          changed_when: true
+          # The cluster software takes a moment to start.
+          retries: 24
+          delay: 5
+          until: patch_unstandby.rc == 0
+
+        - name: It runs the newest kernel that is installed
+          ansible.builtin.shell: 'set -o pipefail; [[ $(uname -r) == "$(rpm -q --last kernel-core | sed -n "1s/^kernel-core-\([^ ]*\) .*/\1/p")" ]]'
+          args: {executable: /bin/bash}
+          changed_when: false
+
+        - name: Read which kernel it runs now
+          ansible.builtin.command: uname -r
+          register: patch_new_kernel
+          changed_when: false
+
+        - name: Say what changed
+          ansible.builtin.debug:
+            msg: >-
+              {{ inventory_hostname }}: {{ patch_update.results | select('match', 'Installed: ') | length }} packages were updated,
+              and the kernel went from {{ patch_kernel.stdout }} to {{ patch_new_kernel.stdout }}
+
+        - name: No security update is missing
+          ansible.builtin.command: dnf --quiet updateinfo list --security --exclude=mssql-server*
+          register: patch_missing
+          changed_when: false
+          failed_when: patch_missing.stdout | trim | length > 0
+
+        - name: SQL Server runs, and SELinux still confines it
+          ansible.builtin.shell: getenforce; ps -o label= -C sqlservr
+          register: patch_selinux
+          changed_when: false
+          retries: 24
+          delay: 5
+          until: "'Enforcing' in patch_selinux.stdout and 'mssql_server_t' in patch_selinux.stdout"
+
+        - name: All three copies are in sync again
+          ansible.builtin.command: "{{ patch_copies }}"
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          register: patch_after
+          retries: 60
+          delay: 5
+          until: patch_after.rc == 0
+
+      rescue:
+        - name: See which transactions there were since
+          ansible.builtin.command: dnf --quiet history list last
+          register: patch_history_now
+          changed_when: false
+
+        # A kernel can't be removed while it runs.
+        - name: Choose the old kernel
+          ansible.builtin.command: grubby --set-default /boot/vmlinuz-{{ patch_kernel.stdout }}
+          changed_when: true
+
+        - name: Restart into the old kernel
+          ansible.builtin.reboot:
+
+        # This needs the old packages, which Rocky keeps until the next minor release.
+        - name: Undo the updates
+          ansible.builtin.command: dnf --assumeyes history rollback {{ patch_id }}
+          vars:
+            patch_id: "{{ patch_history.stdout | regex_search('(?m)^ *([0-9]+) ', '\\1') | first }}"
+          when: patch_history_now.stdout != patch_history.stdout
+          changed_when: true
+
+        - name: Restart with the old packages
+          ansible.builtin.reboot:
+
+        - name: Read what is installed after going back
+          ansible.builtin.package_facts:
+
+        - name: It has exactly the packages it had before
+          ansible.builtin.assert:
+            that: ansible_facts['packages'] == patch_packages
+            fail_msg: "Different: {{ ansible_facts['packages'] | dict2items | difference(patch_packages | dict2items) | map(attribute='key') | join(', ') }}"
+
+        - name: Let it work again after going back
+          ansible.builtin.command: pcs node unstandby {{ inventory_hostname }} --wait=300
+          register: patch_unstandby
+          changed_when: true
+          # The cluster software takes a moment to start.
+          retries: 24
+          delay: 5
+          until: patch_unstandby.rc == 0
+
+        - name: All three copies are in sync after going back
+          ansible.builtin.command: "{{ patch_copies }}"
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          register: patch_back
+          retries: 60
+          delay: 5
+          until: patch_back.rc == 0
+
+        - name: Stop here, so that no other server gets the bad update
+          ansible.builtin.fail:
+            msg: "{{ inventory_hostname }} wasn't healthy after the update, so it has its old packages back. The servers after it weren't touched."

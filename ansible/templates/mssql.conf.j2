@@ -1,0 +1,13 @@
+[sqlagent]
+enabled = false
+[hadr]
+hadrenabled = 1
+[memory]
+memorylimitmb = {{ sql_memory }}
+[network]
+tlscert = /var/opt/mssql/server.crt
+tlskey = /var/opt/mssql/server.key
+tlsprotocols = 1.2
+forceencryption = 1
+[EULA]
+accepteula = Y
