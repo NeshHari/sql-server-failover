@@ -5,7 +5,7 @@ name: Lab
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, crash]
     paths-ignore: ["**.md", LICENSE, "website/**", .github/workflows/website.yml]
 permissions:
   contents: read
@@ -41,45 +41,18 @@ jobs:
       - name: CIS Level 2 score
         run: ./lab scan | tee "$GITHUB_STEP_SUMMARY"
         shell: bash
-      - id: monitor
-        run: ./lab monitor
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-      - run: ./lab break move
-        if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
-      - run: ./lab break crash
-        if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
-      - run: ./lab break copying
-        if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
-      - run: ./lab break kill
-        if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
-      - run: ./lab break freeze
-        if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
-      - run: ./lab break unplug
-        if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
-      - run: ./lab break no-fence
-        if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
-      - run: ./lab break bad-update
-        if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
-      - run: ./lab break update
-        if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
-      - run: ./lab break unsafe
-        if: ${{ !cancelled() && steps.monitor.outcome == 'success' }}
-      - name: Cluster status
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: for node in sql1 sql2 sql3; do ./lab ssh "$node" sudo pcs status --full && break; done
-      - name: Server logs
-        if: failure()
+      - name: Which checks count in only one of the two scans
         run: |
-          ./lab logs || true
-          free -m; df -h /; virsh list --all
-          for node in sql1 sql2 sql3; do
-            echo "== $node"
-            virsh domstate "$node" --reason
-            sudo tail -n 15 "/var/log/libvirt/qemu/$node.log"
-            sudo tail -n 60 "/var/lib/libvirt/images/sql-server-failover/$node.console.log"
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: scan-reports
-          path: /home/runner/lab/scans/*.html
+          python3 - <<'PY'
+          import xml.etree.ElementTree as E
+          def read(name):
+              rules = {}
+              for r in E.parse(f"/home/runner/lab/scans/sql1.{name}.xml").iter("{http://checklists.nist.gov/xccdf/1.2}rule-result"):
+                  rules[r.get("idref").split("rule_")[-1]] = r.findtext("{http://checklists.nist.gov/xccdf/1.2}result")
+              return rules
+          before, after = read("before"), read("scan")
+          for rule in sorted(before.keys() | after.keys()):
+              pair = before.get(rule), after.get(rule)
+              if (pair[0] in ("pass", "fail")) != (pair[1] in ("pass", "fail")):
+                  print("DIFF", rule, *pair)
+          PY
