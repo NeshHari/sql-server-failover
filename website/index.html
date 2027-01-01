@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SQL Server failover with fencing, by Nesh Hari</title>
+  <meta name="description" content="Three hardened Linux servers, one SQL Server database, and ten tests that break the cluster and look for lost orders.">
+  <meta name="author" content="Nesh Hari">
+  <link rel="canonical" href="https://neshhari.github.io/sql-server-failover/">
+  <meta property="og:title" content="SQL Server failover with fencing">
+  <meta property="og:description" content="Three hardened Linux servers, one SQL Server database, and ten tests that break the cluster and look for lost orders.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://neshhari.github.io/sql-server-failover/">
+  <meta property="og:image" content="https://neshhari.github.io/sql-server-failover/preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <a href="https://github.com/NeshHari" rel="author">Nesh Hari</a>
+    <a href="https://github.com/NeshHari/sql-server-failover">Code</a>
+    <a href="https://github.com/NeshHari/sql-server-failover/actions/runs/53032941905">Test run</a>
+  </header>
+  <main>
+    <h1>Ten tests on a SQL Server cluster</h1>
+    <p class="lead">Three Linux servers keep copies of one database in an Always On availability group. Pacemaker decides which
+      server is the primary, the one that accepts orders. If the server running the primary stops
+      responding, Pacemaker can cut its power over a separate management network. This is called fencing, and it makes sure that the old
+      primary is off before another server takes over.</p>
+    <p class="lead">In each test I introduced a fault or made a change while a client was sending orders. Afterwards I checked
+      whether any confirmed orders were missing from the database. Nine of the ten tests lost no confirmed orders. In the test without fencing, two servers were the primary at the same time (split-brain), and 16 of 647 confirmed orders were lost. The order counts beside the diagrams are from <a href="https://github.com/NeshHari/sql-server-failover/actions/runs/53032941905">this run</a> on 31 December 2026.</p>
+    <p class="note">The client sends its orders to a shared address that Pacemaker moves to the primary. The test also sends orders
+      directly to any server that reports itself as the primary. The counts include orders
+      sent either way.</p>
+    <p class="note">In the diagrams, a server's line is thick while it's the primary and thin while it's a secondary. The bottom row shows
+      when orders sent to the shared address were confirmed. The diagrams show the order of events, but the spacing doesn't represent
+      elapsed time.</p>
+
+    <div class="pair">
+      <section>
+        <h3>Froze the primary, with fencing</h3>
+        <p class="lost">0 of 1,407 confirmed orders lost</p>
+        <div class="lanes" role="img" aria-label="sql1: secondary. sql2: secondary, then primary. sql3: primary, then frozen, then off, then starting, then secondary. Client: writing, then no writes, then writing.">
+        <div class="lane"><b>sql1</b><i class="secondary" style="grid-column:2/14">secondary</i></div>
+        <div class="lane"><b>sql2</b><i class="secondary" style="grid-column:2/11">secondary</i><i class="primary" style="grid-column:11/14">primary</i></div>
+        <div class="lane"><b>sql3</b><i class="primary" style="grid-column:2/5">primary</i><i class="fault" style="grid-column:5/8">frozen</i><i class="off" style="grid-column:8/9">off</i><i class="busy" style="grid-column:9/12">starting</i><i class="secondary" style="grid-column:12/14">secondary</i></div>
+        <div class="lane client"><b>client</b><i class="writing" style="grid-column:2/5">writing</i><i class="stopped" style="grid-column:5/11">no writes</i><i class="writing" style="grid-column:11/14">writing</i></div>
+      </div>
+        <p>The test paused sql3 with <code>virsh suspend</code>. The other servers couldn't tell whether it had stopped or was still working, so Pacemaker fenced it before sql2 took over.</p>
+      </section>
+      <section>
+        <h3>Froze the primary, without fencing</h3>
+        <p class="lost some">16 of 647 confirmed orders lost</p>
+        <div class="lanes" role="img" aria-label="sql1: secondary. sql2: secondary, then primary. sql3: primary, then frozen, then primary, then secondary. Client: writing, then no writes, then writing, then no writes, then writing.">
+        <div class="lane"><b>sql1</b><i class="secondary" style="grid-column:2/14">secondary</i></div>
+        <div class="lane"><b>sql2</b><i class="secondary" style="grid-column:2/7">secondary</i><i class="primary" style="grid-column:7/14">primary</i></div>
+        <div class="lane"><b>sql3</b><i class="primary" style="grid-column:2/5">primary</i><i class="fault" style="grid-column:5/8">frozen</i><i class="primary" style="grid-column:8/11">primary</i><i class="secondary" style="grid-column:11/14">secondary</i></div>
+        <div class="lane client"><b>client</b><i class="writing" style="grid-column:2/5">writing</i><i class="stopped" style="grid-column:5/9">no writes</i><i class="writing" style="grid-column:9/10">writing</i><i class="stopped" style="grid-column:10/12">no writes</i><i class="writing" style="grid-column:12/14">writing</i></div>
+      </div>
+        <p>This test only passes if it detects two primaries at the same time. When sql3 resumed, it still reported itself as the primary, even though sql2 had taken over. Of the 16 lost orders, 11 had been sent to the shared address and 5 directly to sql3.</p>
+        <p>SQL Server confirms an order only after a second server has it. During split-brain, the third server can replicate from either primary, so each primary can confirm orders that the other one hasn't received. I think the surviving primary was missing those orders, and the other copies lost them during resynchronisation. The test shows which orders are missing, not how it happened.</p>
+        <p>I <a href="https://github.com/NeshHari/sql-server-failover#more-tests-no-fencing">ran this test</a> another 16 times. Eleven of those tests lost confirmed orders and four lost none. In the remaining test, no server could keep the primary role. The database was still down when the test timed out, so I couldn't check for missing orders.</p>
+      </section>
+    </div>
+    <h2>The other eight tests</h2>
+    <section class="test">
+      <div>
+        <h3>Moved the primary role</h3>
+        <p>I'd do this before planned maintenance. sql2 took over, and no server was fenced.</p>
+        <p class="lost">0 of 743 confirmed orders lost</p>
+      </div>
+      <div class="lanes" role="img" aria-label="sql1: primary, then secondary. sql2: secondary, then primary. sql3: secondary. Client: writing, then no writes, then writing.">
+        <div class="lane"><b>sql1</b><i class="primary" style="grid-column:2/6">primary</i><i class="secondary" style="grid-column:6/14">secondary</i></div>
+        <div class="lane"><b>sql2</b><i class="secondary" style="grid-column:2/9">secondary</i><i class="primary" style="grid-column:9/14">primary</i></div>
+        <div class="lane"><b>sql3</b><i class="secondary" style="grid-column:2/14">secondary</i></div>
+        <div class="lane client"><b>client</b><i class="writing" style="grid-column:2/6">writing</i><i class="stopped" style="grid-column:6/9">no writes</i><i class="writing" style="grid-column:9/14">writing</i></div>
+      </div>
+    </section>
+    <section class="test">
+      <div>
+        <h3>Killed the SQL Server process</h3>
+        <p>SQL Server started again on sql2, which stayed the primary. <a href="https://github.com/NeshHari/sql-server-failover#more-tests-killing-sql-server">I killed the process another 36 times</a>. The original primary kept its role in 32 of those tests. Another server took over in the other four. The README explains why.</p>
+        <p class="lost">0 of 678 confirmed orders lost</p>
+      </div>
+      <div class="lanes" role="img" aria-label="sql1: secondary. sql2: primary, then killed, then primary. sql3: secondary. Client: writing, then no writes, then writing.">
+        <div class="lane"><b>sql1</b><i class="secondary" style="grid-column:2/14">secondary</i></div>
+        <div class="lane"><b>sql2</b><i class="primary" style="grid-column:2/6">primary</i><i class="fault" style="grid-column:6/9">killed</i><i class="primary" style="grid-column:9/14">primary</i></div>
+        <div class="lane"><b>sql3</b><i class="secondary" style="grid-column:2/14">secondary</i></div>
+        <div class="lane client"><b>client</b><i class="writing" style="grid-column:2/6">writing</i><i class="stopped" style="grid-column:6/9">no writes</i><i class="writing" style="grid-column:9/14">writing</i></div>
+      </div>
+    </section>
+    <section class="test">
+      <div>
+        <h3>Blocked the replication port on the primary</h3>
+        <p>sql2 stayed the primary but confirmed no orders while the port was blocked, because each order has to reach a second server first.</p>
+        <p class="lost">0 of 511 confirmed orders lost</p>
+      </div>
+      <div class="lanes" role="img" aria-label="sql1: secondary, then no replication, then secondary. sql2: primary. sql3: secondary, then no replication, then secondary. Client: writing, then no writes, then writing.">
+        <div class="lane"><b>sql1</b><i class="secondary" style="grid-column:2/6">secondary</i><i class="fault" style="grid-column:6/10">no replication</i><i class="secondary" style="grid-column:10/14">secondary</i></div>
+        <div class="lane"><b>sql2</b><i class="primary" style="grid-column:2/14">primary</i></div>
+        <div class="lane"><b>sql3</b><i class="secondary" style="grid-column:2/6">secondary</i><i class="fault" style="grid-column:6/10">no replication</i><i class="secondary" style="grid-column:10/14">secondary</i></div>
+        <div class="lane client"><b>client</b><i class="writing" style="grid-column:2/6">writing</i><i class="stopped" style="grid-column:6/10">no writes</i><i class="writing" style="grid-column:10/14">writing</i></div>
+      </div>
+    </section>
+    <section class="test">
+      <div>
+        <h3>Cut the primary's power</h3>
+        <p>Pacemaker used the management network to check that sql2 was off, then sql3 took over.</p>
+        <p class="lost">0 of 1,579 confirmed orders lost</p>
+      </div>
+      <div class="lanes" role="img" aria-label="sql1: secondary. sql2: primary, then off, then starting, then secondary. sql3: secondary, then primary. Client: writing, then no writes, then writing.">
+        <div class="lane"><b>sql1</b><i class="secondary" style="grid-column:2/14">secondary</i></div>
+        <div class="lane"><b>sql2</b><i class="primary" style="grid-column:2/5">primary</i><i class="off" style="grid-column:5/7">off</i><i class="busy" style="grid-column:7/10">starting</i><i class="secondary" style="grid-column:10/14">secondary</i></div>
+        <div class="lane"><b>sql3</b><i class="secondary" style="grid-column:2/9">secondary</i><i class="primary" style="grid-column:9/14">primary</i></div>
+        <div class="lane client"><b>client</b><i class="writing" style="grid-column:2/5">writing</i><i class="stopped" style="grid-column:5/9">no writes</i><i class="writing" style="grid-column:9/14">writing</i></div>
+      </div>
+    </section>
+    <section class="test">
+      <div>
+        <h3>Disconnected the primary from the data network</h3>
+        <p>Pacemaker cut sql2's power over the management network, then sql3 took over.</p>
+        <p class="lost">0 of 1,393 confirmed orders lost</p>
+      </div>
+      <div class="lanes" role="img" aria-label="sql1: secondary. sql2: primary, then unplugged, then off, then starting, then secondary. sql3: secondary, then primary. Client: writing, then no writes, then writing.">
+        <div class="lane"><b>sql1</b><i class="secondary" style="grid-column:2/14">secondary</i></div>
+        <div class="lane"><b>sql2</b><i class="primary" style="grid-column:2/5">primary</i><i class="fault" style="grid-column:5/8">unplugged</i><i class="off" style="grid-column:8/9">off</i><i class="busy" style="grid-column:9/12">starting</i><i class="secondary" style="grid-column:12/14">secondary</i></div>
+        <div class="lane"><b>sql3</b><i class="secondary" style="grid-column:2/11">secondary</i><i class="primary" style="grid-column:11/14">primary</i></div>
+        <div class="lane client"><b>client</b><i class="writing" style="grid-column:2/5">writing</i><i class="stopped" style="grid-column:5/11">no writes</i><i class="writing" style="grid-column:11/14">writing</i></div>
+      </div>
+    </section>
+    <section class="test">
+      <div>
+        <h3>Switched off the primary with its remote power control disabled</h3>
+        <p>Pacemaker couldn't verify that sql3 was off. No other server took over until the test ran <code>pcs stonith confirm</code>, the command an admin uses to confirm that a server is off.</p>
+        <p class="lost">0 of 1,835 confirmed orders lost</p>
+      </div>
+      <div class="lanes" role="img" aria-label="sql1: secondary. sql2: secondary, then primary. sql3: primary, then off, then starting, then secondary. Client: writing, then no writes, then writing.">
+        <div class="lane"><b>sql1</b><i class="secondary" style="grid-column:2/14">secondary</i></div>
+        <div class="lane"><b>sql2</b><i class="secondary" style="grid-column:2/11">secondary</i><i class="primary" style="grid-column:11/14">primary</i></div>
+        <div class="lane"><b>sql3</b><i class="primary" style="grid-column:2/5">primary</i><i class="off" style="grid-column:5/9">off</i><i class="busy" style="grid-column:9/12">starting</i><i class="secondary" style="grid-column:12/14">secondary</i></div>
+        <div class="lane client"><b>client</b><i class="writing" style="grid-column:2/5">writing</i><i class="stopped" style="grid-column:5/11">no writes</i><i class="writing" style="grid-column:11/14">writing</i></div>
+      </div>
+    </section>
+    <section class="test">
+      <div>
+        <h3>Updated all three servers</h3>
+        <p>The servers were updated one at a time. sql3 took over from sql2 before sql2 was updated. No server was fenced.</p>
+        <p class="lost">0 of 8,909 confirmed orders lost</p>
+      </div>
+      <div class="lanes" role="img" aria-label="sql1: secondary, then updating, then secondary. sql2: primary, then secondary, then updating, then secondary. sql3: secondary, then updating, then secondary, then primary. Client: writing, then no writes, then writing.">
+        <div class="lane"><b>sql1</b><i class="secondary" style="grid-column:2/3">secondary</i><i class="busy" style="grid-column:3/5">updating</i><i class="secondary" style="grid-column:5/14">secondary</i></div>
+        <div class="lane"><b>sql2</b><i class="primary" style="grid-column:2/8">primary</i><i class="secondary" style="grid-column:8/11">secondary</i><i class="busy" style="grid-column:11/13">updating</i><i class="secondary" style="grid-column:13/14">secondary</i></div>
+        <div class="lane"><b>sql3</b><i class="secondary" style="grid-column:2/5">secondary</i><i class="busy" style="grid-column:5/7">updating</i><i class="secondary" style="grid-column:7/10">secondary</i><i class="primary" style="grid-column:10/14">primary</i></div>
+        <div class="lane client"><b>client</b><i class="writing" style="grid-column:2/8">writing</i><i class="stopped" style="grid-column:8/10">no writes</i><i class="writing" style="grid-column:10/14">writing</i></div>
+      </div>
+    </section>
+    <section class="test">
+      <div>
+        <h3>Added an update that stops SQL Server from starting</h3>
+        <p>sql1 failed its checks, so its kernel and packages were rolled back. The other two never got the update.</p>
+        <p class="lost">0 of 7,858 confirmed orders lost</p>
+      </div>
+      <div class="lanes" role="img" aria-label="sql1: secondary, then updating, then rolled back, then secondary. sql2: primary. sql3: secondary. Client: writing.">
+        <div class="lane"><b>sql1</b><i class="secondary" style="grid-column:2/4">secondary</i><i class="busy" style="grid-column:4/7">updating</i><i class="busy" style="grid-column:7/11">rolled back</i><i class="secondary" style="grid-column:11/14">secondary</i></div>
+        <div class="lane"><b>sql2</b><i class="primary" style="grid-column:2/14">primary</i></div>
+        <div class="lane"><b>sql3</b><i class="secondary" style="grid-column:2/14">secondary</i></div>
+        <div class="lane client"><b>client</b><i class="writing" style="grid-column:2/14">writing</i></div>
+      </div>
+    </section>
+
+    <h2>A fault the tests found</h2>
+    <p>After some failovers, the third server never started replicating from the new primary, so its copy fell behind. After a promotion,
+      Pacemaker notifies the resource agents, and Microsoft's agent uses that notification to start replication from the new primary.
+      One server at a time coordinates the cluster as Pacemaker's designated controller. When I
+      <a href="https://github.com/NeshHari/sql-server-failover/actions/runs/52999483788">reproduced the fault with more logging</a>, that was the third server. The fenced server
+      was rejoining the cluster when the new primary was promoted, and the log shows that the controller skipped the notification to
+      its local resource agent.</p>
+    <p>To allow time for failover to finish, each server now waits for 90 seconds of uptime before joining the cluster. I then
+      ran the power cut, freeze and disconnection tests <a href="https://github.com/NeshHari/sql-server-failover/actions/runs/53003882184">ten more times each</a>. All 30
+      passed.</p>
+
+    <h2>Updating the servers</h2>
+    <p><code>./lab patch</code> updates one server at a time and leaves the primary for last. After the update, the server must be
+      running its latest installed kernel, with no security updates outstanding except SQL Server's. Its copy of the database must be in
+      sync again.</p>
+    <p>If the update or a post-update check fails, <code>./lab patch</code> rolls back the kernel and packages and stops the rollout.
+      I tested this with an update that stops SQL Server from starting.</p>
+    <p>I excluded SQL Server's updates because they can change the database files. Reinstalling the old packages wouldn't undo
+      that.</p>
+
+    <h2>Alerts</h2>
+    <p>Prometheus monitors the servers, the cluster and the three copies of the database. Alertmanager sends the alerts to the tests. A
+      test fails if an expected alert is missing, an unexpected alert arrives or an alert remains active after the cluster recovers. The
+      test without fencing must trigger two alerts. One reports that fencing is disabled. The other reports that two servers are acting
+      as the primary. Four of the
+      <a href="https://github.com/NeshHari/sql-server-failover#alerts">eleven alert rules</a> are only checked with test data.</p>
+    <p>During an update, <code>./lab patch</code> silences notifications about the server being updated.</p>
+
+    <h2>Hardening</h2>
+    <p>All ten tests ran on hardened servers. Before hardening, each server passed 218 of 421
+      operating system checks in OpenSCAP's CIS Level 2 profile. Afterwards it passed 414 of 423, or 98%. The total went up by two because the rules about Postfix and systemd-journal-upload only apply once those are installed.</p>
+    <p>I've documented <a href="https://github.com/NeshHari/sql-server-failover/blob/main/hardening/exceptions.txt">why I excluded ten rules from hardening</a>. Nine of those checks fail and one passes.</p>
+
+    <h2>What this doesn't show</h2>
+    <ul>
+      <li>The servers are virtual and share one physical machine. VirtualBMC stands in for their power controls.</li>
+      <li>They run Rocky Linux. Microsoft supports SQL Server 2025 on RHEL and Ubuntu, not on Rocky Linux.</li>
+      <li>I didn't test slow disks, packet loss or a whole site going down.</li>
+      <li>There are no scheduled backups. If someone deletes data by mistake, the deletion is replicated to all three copies.</li>
+      <li>A rollback needs the old packages. Rocky Linux keeps them in its repositories only until the next minor release.</li>
+      <li>I left out the timings. Failover times could count as benchmark results, and SQL Server's licence requires Microsoft's written
+        approval to publish those.</li>
+    </ul>
+
+    <h2>Run it</h2>
+    <p>You need an Intel or AMD Linux machine with KVM, libvirt, 12 GB of free memory, 20 GB of disk and the other tools listed in the
+      <a href="https://github.com/NeshHari/sql-server-failover#run-it">README</a>. You can also fork the repository and start the Lab workflow on
+      GitHub.</p>
+<pre><code>git clone https://github.com/NeshHari/sql-server-failover
+cd sql-server-failover
+./lab all</code></pre>
+    <p>The README also explains the setup and the problems I ran into.</p>
+  </main>
+  <footer>
+    <p>© 2026 Nesh Hari, <a href="https://github.com/NeshHari/sql-server-failover/blob/main/LICENSE">MIT licence</a>. This project isn't affiliated with Microsoft.</p>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,70 @@
+@font-face { font-family: Atkinson; src: url(fonts/atkinson-hyperlegible-next.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: Bricolage; src: url(fonts/bricolage-grotesque.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+
+:root {
+  color-scheme: light dark;
+  /* The colours are Catppuccin's, Latte by day and Mocha by night. https://catppuccin.com (MIT) */
+  --page: #eff1f5; --ink: #4c4f69; --quiet: #5c5f77; --line: #7c7f93; --code: #e6e9ef;
+  --primary: #1e66f5; --on-primary: #fff; --fault: #d20f39;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #1e1e2e; --ink: #cdd6f4; --quiet: #bac2de; --line: #6c7086; --code: #181825;
+    --primary: #89b4fa; --on-primary: #1e1e2e; --fault: #f38ba8;
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 1.0625rem/1.6 Atkinson, system-ui, sans-serif; }
+header, main, footer { width: min(70rem, 100% - 2.5rem); margin-inline: auto; }
+a { color: inherit; text-decoration-color: var(--line); text-underline-offset: 0.2em; }
+a:hover { text-decoration-color: currentColor; }
+:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+h1, h2, h3 { font-family: Bricolage, Atkinson, sans-serif; line-height: 1.12; text-wrap: balance; }
+h1 { font-size: clamp(2.3rem, 6vw, 4rem); font-weight: 750; letter-spacing: -0.025em; max-width: 16ch; margin: 0 0 1.5rem; }
+h2 { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.01em; margin: 5rem 0 1rem; }
+h3 { font-size: 1.2rem; font-weight: 650; margin: 0 0 0.35rem; }
+p, ul { max-width: 66ch; margin: 0 0 1rem; }
+ul { padding-left: 1.1rem; }
+li { margin-bottom: 0.5rem; }
+code, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.9em; }
+pre { background: var(--code); padding: 1.1rem 1.25rem; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+
+header { display: flex; flex-wrap: wrap; gap: 0.5rem 1.75rem; padding: 1.5rem 0; margin-bottom: clamp(2rem, 7vw, 4.5rem); }
+header > :first-child { margin-right: auto; }
+.lead { font-size: 1.2rem; max-width: 60ch; }
+footer { padding: 4rem 0 3rem; color: var(--quiet); font-size: 0.95rem; }
+
+/* Each lane is one server. A thick bar is the primary, a thin line a secondary, and a gap a server that is off. */
+.lanes { display: grid; gap: 0.3rem; margin: 0; }
+.lane { display: grid; grid-template-columns: 3.6rem repeat(12, 1fr); align-items: center; height: 1.75rem; font-size: 0.84rem; line-height: 1; }
+.lane > * { grid-row: 1; white-space: nowrap; }
+.lane b { font-weight: 500; color: var(--quiet); }
+.lane i { font-style: normal; text-align: center; }
+.primary { background: var(--primary); color: var(--on-primary); padding: 0.42rem 0; font-weight: 600; }
+.secondary, .writing { height: 3px; background: var(--line); overflow: hidden; text-indent: -99rem; }
+.writing { background: var(--ink); }
+.off { color: var(--quiet); }
+.busy { border: 1.5px solid var(--line); padding: 0.33rem 0; }
+.fault { color: var(--fault); border: 1.5px dashed; padding: 0.33rem 0; font-weight: 600; }
+.stopped { color: var(--quiet); }
+.client { margin-top: 0.35rem; }
+
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: 2.75rem 4rem; margin: 3rem 0 1.5rem; }
+.pair .lanes, .test .lanes { margin-block: 0.9rem; }
+.lost { font-weight: 600; margin-bottom: 0.4rem; }
+.lost.some { color: var(--fault); }
+.pair p, .test p { margin-bottom: 0.4rem; }
+.note { color: var(--quiet); font-size: 0.98rem; }
+.test { display: grid; grid-template-columns: minmax(0, 24rem) minmax(0, 1fr); gap: 0 4rem; align-items: center; margin: 0 0 3rem; }
+@media (max-width: 52rem) {
+  .test { grid-template-columns: minmax(0, 1fr); margin-bottom: 3.25rem; }
+}
+@media (max-width: 30rem) {
+  .lane { grid-template-columns: 2.5rem repeat(12, 1fr); font-size: 0.72rem; }
+  .busy, .stopped { font-size: 0.62rem; }
+}
+@media (max-width: 22rem) {
+  .lane { font-size: 0.62rem; }
+  .busy, .stopped { font-size: 0.55rem; }
+}
